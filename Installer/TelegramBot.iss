@@ -207,8 +207,10 @@ end;
 { Logon-trigger interactive task. XML (not schtasks /create switches):
   WorkingDirectory next to the exe, ExecutionTimeLimit=PT0S (no 72 h
   default), RestartOnFailure. Delay PT5S after logon so desktop/network
-  can settle (auto-logon on dedicated machines). }
-function RegisterLogonTask(const TaskName, ExePath, Account: String): Boolean;
+  can settle (auto-logon on dedicated machines). RunLevel: Worker uses
+  LeastPrivilege - an elevated Revit runs in another UAC logon session and
+  cannot see the user's mapped drives (B:, R:), so RVT links fail to load. }
+function RegisterLogonTask(const TaskName, ExePath, Account, RunLevel: String): Boolean;
 var
   XmlPath, Xml, WorkDir: String;
   XmlBytes: AnsiString;
@@ -229,7 +231,7 @@ begin
     '    <Principal id="Author">' + #13#10 +
     '      <UserId>' + XmlEscape(Account) + '</UserId>' + #13#10 +
     '      <LogonType>InteractiveToken</LogonType>' + #13#10 +
-    '      <RunLevel>HighestAvailable</RunLevel>' + #13#10 +
+    '      <RunLevel>' + RunLevel + '</RunLevel>' + #13#10 +
     '    </Principal>' + #13#10 +
     '  </Principals>' + #13#10 +
     '  <Settings>' + #13#10 +
@@ -355,10 +357,10 @@ begin
     EnsurePostgres;
 
   if WizardIsComponentSelected('server') then
-    RegisterLogonTask('{#ServerSvc}', ExpandConstant('{app}\Server\{#ServerExe}'), Account);
+    RegisterLogonTask('{#ServerSvc}', ExpandConstant('{app}\Server\{#ServerExe}'), Account, 'HighestAvailable');
 
   if WizardIsComponentSelected('worker') then
-    RegisterLogonTask('{#WorkerSvc}', ExpandConstant('{app}\Worker\{#WorkerExe}'), Account);
+    RegisterLogonTask('{#WorkerSvc}', ExpandConstant('{app}\Worker\{#WorkerExe}'), Account, 'LeastPrivilege');
 
   if WizardIsComponentSelected('server') or WizardIsComponentSelected('worker') then
     GrantAccess(ExpandConstant('{app}'), Account);
