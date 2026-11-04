@@ -207,9 +207,7 @@ end;
 { Logon-trigger interactive task. XML (not schtasks /create switches):
   WorkingDirectory next to the exe, ExecutionTimeLimit=PT0S (no 72 h
   default), RestartOnFailure. Delay PT5S after logon so desktop/network
-  can settle (auto-logon on dedicated machines). RunLevel: Worker uses
-  LeastPrivilege - an elevated Revit runs in another UAC logon session and
-  cannot see the user's mapped drives (B:, R:), so RVT links fail to load. }
+  can settle (auto-logon on dedicated machines). RunLevel: see ADR-014. }
 function RegisterLogonTask(const TaskName, ExePath, Account, RunLevel: String): Boolean;
 var
   XmlPath, Xml, WorkDir: String;

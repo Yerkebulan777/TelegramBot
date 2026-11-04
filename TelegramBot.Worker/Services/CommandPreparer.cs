@@ -42,14 +42,6 @@ public sealed class CommandPreparer(
             return Task.FromResult(CommandPreparationResult.Failed($"Unknown command type: {cmd.CommandText}"));
         }
 
-        // Контракт RevitBIMFusion: Revit наследует токен Worker; повышенный не видит подключённые диски → связи RVT теряются молча.
-        if (Environment.IsPrivilegedProcess && CommandTraits.RequiresRevit(cmd.CommandText))
-        {
-            logger.LogError("Cmd fail: id={Id}, corr={CorrelationId}, cmd={Cmd}, reason=elevated_worker",
-                cmd.CommandId, cmd.CorrelationId, cmd.CommandText);
-            return Task.FromResult(CommandPreparationResult.Failed(RevitElevatedWorkerError));
-        }
-
         if (!ValidateFilePath(cmd, commandCfg))
         {
             logger.LogWarning("Cmd fail: id={Id}, corr={CorrelationId}, cmd={Cmd}, reason=invalid_file",
@@ -172,6 +164,12 @@ public sealed class CommandPreparer(
     private (string? resolvedPath, string? errorMessage) ResolveRevitPath(
         PendingCommand cmd, string commandText, CancellationToken ct)
     {
+        // ADR-014: Revit наследует токен Worker.
+        if (Environment.IsPrivilegedProcess)
+        {
+            return (null, RevitElevatedWorkerError);
+        }
+
         try
         {
             var version = versionDetector.DetectVersion(cmd.FilePath!, ct);
