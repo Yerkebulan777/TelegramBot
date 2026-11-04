@@ -74,6 +74,9 @@ public sealed class DatabaseInitializerService(
 
         try
         {
+            // Ждём lock без лимита: иначе Npgsql обрывает команду через 30 с, пока другой процесс держит схему.
+            _ = await conn.ExecuteAsync(new CommandDefinition(
+                SqlQueries.Schema.AcquireSchemaInitLock, transaction: tx, commandTimeout: 0, cancellationToken: ct));
             _ = await conn.ExecuteAsync(SqlQueries.Schema.CreateSessionsTable, transaction: tx);
             _ = await conn.ExecuteAsync(SqlQueries.Schema.EnsureSessionsColumns, transaction: tx);
             _ = await conn.ExecuteAsync(SqlQueries.Schema.CreateCommandsTable, transaction: tx);

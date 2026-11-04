@@ -30,4 +30,7 @@ public static class AdvisoryLockIds
 
     /// <summary>2-arg namespace: <c>(UserQueue, hashtext(UserId))</c> на создание Session+Commands и пересчёт дневного лимита.</summary>
     public const int UserQueue = 1_234_572;
+
+    /// <summary>1-arg: сериализует старт схемы БД между Server и Worker (одна транзакция за раз).</summary>
+    public const int SchemaInit = 1_234_573;
 }

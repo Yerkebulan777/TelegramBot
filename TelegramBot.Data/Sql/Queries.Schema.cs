@@ -1,9 +1,15 @@
+using TelegramBot.Core.Constants;
+
 namespace TelegramBot.Data;
 
 internal static partial class SqlQueries
 {
     internal static class Schema
     {
+        // Server и Worker поднимают схему одновременно; lock держит вторую до commit первой транзакции.
+        internal static readonly string AcquireSchemaInitLock =
+            $"SELECT pg_advisory_xact_lock({AdvisoryLockIds.SchemaInit});";
+
         internal const string CreateSessionsTable = @"
             CREATE TABLE IF NOT EXISTS Sessions (
                 SessionId SERIAL PRIMARY KEY,
@@ -168,7 +174,6 @@ internal static partial class SqlQueries
                 WHERE Status = 'processing';
             CREATE INDEX IF NOT EXISTS idx_sessions_user_created ON Sessions(UserId, CreatedAt DESC);
             CREATE INDEX IF NOT EXISTS idx_sessions_correlation_id ON Sessions(CorrelationId);
-            DROP INDEX IF EXISTS idx_commands_pending_priority;
             CREATE INDEX IF NOT EXISTS idx_commands_pending_priority ON Commands(Status, Priority ASC, CreatedAt ASC, CommandId ASC)
                 WHERE Status = 'pending';
             CREATE INDEX IF NOT EXISTS idx_commands_partition_status ON Commands(Partition, Status);

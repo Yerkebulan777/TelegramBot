@@ -5,7 +5,8 @@ using TelegramBot.Core.Models;
 namespace TelegramBot.Server.Helpers;
 
 /// <summary>
-/// Форматирование Markdown-сообщений пользователю (представление, не бизнес-логика).
+/// Тексты сообщений о задании — чистый текст без разметки. Отправляет их
+/// <c>TelegramOutputService.SendMessageAsync</c>, который экранирует текст ровно один раз.
 /// Выделено из <c>SlashCommandService</c>: чистая сборка строк через StringBuilder.
 /// </summary>
 public static class JobMessageFormatter
@@ -18,21 +19,21 @@ public static class JobMessageFormatter
         IReadOnlyList<CommandConflict>? skippedPairs = null)
     {
         var builder = new StringBuilder()
-            .AppendLine("✅ *Задание успешно добавлено в очередь*")
+            .AppendLine("✅ Задание успешно добавлено в очередь")
             .AppendLine()
-            .AppendLine("🧰 *Команды*");
+            .AppendLine("🧰 Команды");
 
         foreach (var commandName in commandNames)
         {
-            _=builder.AppendLine($"• {MarkdownHelper.Escape(commandName)}");
+            _ = builder.AppendLine($"• {commandName}");
         }
 
-        _=builder
+        _ = builder
             .AppendLine()
-            .AppendLine("📌 *Проект*")
-            .AppendLine($"`{MarkdownHelper.Escape(projectName)}`")
+            .AppendLine("📌 Проект")
+            .AppendLine(projectName)
             .AppendLine()
-            .AppendLine("📂 *Разделы*");
+            .AppendLine("📂 Разделы");
 
         foreach (var sectionName in sectionNames)
         {
@@ -41,17 +42,17 @@ public static class JobMessageFormatter
                 _ = builder.AppendLine("• Остальные разделы — в /status");
                 break;
             }
-            _=builder.AppendLine($"• {MarkdownHelper.Escape(sectionName)}");
+            _ = builder.AppendLine($"• {sectionName}");
         }
 
-        _=builder
+        _ = builder
             .AppendLine()
-            .AppendLine("📄 *Файлы*");
+            .AppendLine("📄 Файлы");
 
         var shownFiles = 0;
         foreach (var filePath in queuedFilePaths)
         {
-            var line = $"• {MarkdownHelper.Escape(Path.GetFileName(filePath))}";
+            var line = $"• {Path.GetFileName(filePath)}";
             if (builder.Length + line.Length > 1400)
             {
                 break;
@@ -66,7 +67,7 @@ public static class JobMessageFormatter
 
         if (skippedPairs is { Count: > 0 })
         {
-            _=builder.AppendLine().Append(BuildConflictsMessage(skippedPairs));
+            _ = builder.AppendLine().Append(BuildConflictsMessage(skippedPairs));
         }
 
         return builder.ToString();
@@ -77,10 +78,10 @@ public static class JobMessageFormatter
         const int maxDetails = 8;
         var shown = 0;
         var builder = new StringBuilder()
-            .AppendLine($"⚠️ *Повторно не добавлено операций:* `{conflicts.Count}`");
+            .AppendLine($"⚠️ Повторно не добавлено операций: {conflicts.Count}");
         foreach (var conflict in conflicts.Take(maxDetails))
         {
-            var line = new StringBuilder($"• {MarkdownHelper.Escape(Path.GetFileName(conflict.FilePath))} — {MarkdownHelper.Escape(conflict.Command)}");
+            var line = new StringBuilder($"• {Path.GetFileName(conflict.FilePath)} — {conflict.Command}");
             if (conflict.SessionId is { } sessionId && conflict.CreatedAt is { } createdAt)
             {
                 var status = conflict.Status == Statuses.Processing ? "выполняется по данным очереди" : "ожидает запуска";
