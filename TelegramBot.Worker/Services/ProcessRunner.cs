@@ -433,9 +433,11 @@ public sealed class ProcessRunner(
         }
     }
 
-    private async Task CompleteCommandAsync(PendingCommand command, string status, string? errorMessage = null)
+    private async Task CompleteCommandAsync(
+        PendingCommand command, string status, string? errorMessage = null, string? exportFolder = null)
     {
-        var notified = await commandDataService.CompleteCommandAndNotifyAsync(command, status, errorMessage: errorMessage);
+        var notified = await commandDataService.CompleteCommandAndNotifyAsync(
+            command, status, errorMessage: errorMessage, exportFolder: exportFolder);
         logger.LogDebug(
             "Terminal command persisted: id={CommandId}, status={Status}, sessionCompletionNotified={SessionCompletionNotified}",
             command.CommandId, status, notified);
@@ -521,7 +523,8 @@ public sealed class ProcessRunner(
     {
         if (commandResult.IsSuccess)
         {
-            await CompleteCommandAsync(cmd, Statuses.Done, errorMessage: commandResult.WarningMessage);
+            await CompleteCommandAsync(
+                cmd, Statuses.Done, errorMessage: commandResult.WarningMessage, exportFolder: commandResult.ExportFolder);
             return;
         }
 

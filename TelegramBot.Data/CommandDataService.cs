@@ -78,7 +78,8 @@ public sealed class CommandDataService(
         PendingCommand command,
         string status,
         int? processId = null,
-        string? errorMessage = null)
+        string? errorMessage = null,
+        string? exportFolder = null)
     {
         if (status is not Statuses.Done and not Statuses.Failed)
         {
@@ -112,6 +113,7 @@ public sealed class CommandDataService(
                         Status = status,
                         ProcessId = processId,
                         ErrorMessage = errorMessage,
+                        ExportFolder = exportFolder,
                         ClaimedLease = command.Lease,
                     },
                     transaction,

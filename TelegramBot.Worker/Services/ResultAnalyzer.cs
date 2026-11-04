@@ -201,13 +201,28 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
             failureDisposition: CommandResult.FailureDisposition.PermanentPlugin);
     }
 
+    /// <summary>
+    /// <c>outputFiles</c> — одна строка: для DWG папка, для PDF/NWC/IFC/DATA файл (берём его каталог).
+    /// RESAVE ничего не экспортирует, поэтому его <c>outputFiles</c> игнорируется.
+    /// </summary>
+    private static string? ResolveExportFolder(string commandText, string? outputFiles)
+    {
+        if (string.IsNullOrWhiteSpace(outputFiles) || commandText == CommandCodes.Resave)
+        {
+            return null;
+        }
+
+        var path = outputFiles.Trim();
+        return commandText == CommandCodes.Dwg ? path : Path.GetDirectoryName(path);
+    }
+
     /// <summary>Исход валидного ResultFile без процесса — recovery после сбоя записи БД.</summary>
     public CommandResult DeterminePluginResult(PendingCommand cmd, ResultFile result, Stopwatch sw)
     {
         if (result.Status == ResultStatus.Done)
         {
             logger.LogInformation(
-                "Plugin done: id={Id}, corr={CorrelationId}, cmd={Cmd}, status={Status}, out={OutputPath}, pluginMs={PluginMs}, ms={ElapsedMs}",
+                "Plugin done: id={Id}, corr={CorrelationId}, cmd={Cmd}, status={Status}, out={OutputFiles}, pluginMs={PluginMs}, ms={ElapsedMs}",
                 cmd.CommandId, cmd.CorrelationId, cmd.CommandText, result.Status, result.OutputFiles ?? "<none>",
                 result.ExecutionTimeMilliseconds, sw.ElapsedMilliseconds);
 
@@ -222,7 +237,7 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
                     cmd.CommandId, cmd.CorrelationId, warningMessage);
             }
 
-            return CommandResult.Success(warningMessage);
+            return CommandResult.Success(warningMessage, exportFolder: ResolveExportFolder(cmd.CommandText, result.OutputFiles));
         }
 
         if (result.Status == ResultStatus.Cancelled)
@@ -298,6 +313,8 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
         public FailureDisposition Disposition { get; }
         public string? ErrorMessage { get; }
         public string? WarningMessage { get; }
+        /// <summary>Папка экспорта (см. <c>ResolveExportFolder</c>); только при успехе.</summary>
+        public string? ExportFolder { get; }
         public int? ExitCode { get; }
 
         private CommandResult(
@@ -307,7 +324,8 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
             string? errorMessage,
             int? exitCode,
             FailureDisposition disposition,
-            string? warningMessage = null)
+            string? warningMessage = null,
+            string? exportFolder = null)
         {
             IsSuccess = isSuccess;
             IsFailure = isFailure;
@@ -316,13 +334,15 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
             ExitCode = exitCode;
             Disposition = disposition;
             WarningMessage = warningMessage;
+            ExportFolder = exportFolder;
         }
 
-        public static CommandResult Success(string? warningMessage = null)
+        public static CommandResult Success(string? warningMessage = null, string? exportFolder = null)
         {
             // Whitespace-only warnings are treated as absent — never persist them as ErrorMessage.
             warningMessage = string.IsNullOrWhiteSpace(warningMessage) ? null : warningMessage;
-            return new(true, false, false, null, null, FailureDisposition.Classify, warningMessage: warningMessage);
+            exportFolder = string.IsNullOrWhiteSpace(exportFolder) ? null : exportFolder.Trim();
+            return new(true, false, false, null, null, FailureDisposition.Classify, warningMessage, exportFolder);
         }
 
         public static CommandResult Failure(

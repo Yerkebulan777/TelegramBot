@@ -1,4 +1,5 @@
 using System.Text;
+using TelegramBot.Core.Constants;
 using TelegramBot.Core.Models;
 
 namespace TelegramBot.Server.Helpers;
@@ -26,6 +27,8 @@ public static class CompletionMessageFormatter
         _ = summary.Append('\n').Append(StatusLine(failed.Count > 0, warned.Count > 0)).Append(duration);
         AppendNotes(summary, "Ошибка:", failed);
         AppendNotes(summary, "Предупреждение:", warned);
+        // В конце: при обрезке по лимиту Telegram первыми теряются папки, а не статус и причины ошибок.
+        AppendExportFolders(summary, session);
         return ClampToTelegramLimit(summary);
     }
 
@@ -57,6 +60,49 @@ public static class CompletionMessageFormatter
         var commandText = commands.Count == 0 ? "—" : string.Join(", ", commands);
         _ = summary.Append(commandText).Append('\n').Append(project);
         AppendCappedLines(summary, fileNames.Count == 0 ? ["—"] : fileNames);
+    }
+
+    private static void AppendExportFolders(StringBuilder summary, SessionCompletionSummary session)
+    {
+        var folders = session.Commands
+            .Select(RelativeExportFolder)
+            .OfType<string>()
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (folders.Count == 0)
+        {
+            return;
+        }
+
+        _ = summary.Append("\n\nПапка экспорта:");
+        AppendCappedLines(summary, folders);
+    }
+
+    /// <summary>Папка экспорта (её определяет Worker) относительно корня проекта; вне корня или без корня — как есть.</summary>
+    private static string? RelativeExportFolder(SessionCommandInfo command)
+    {
+        var folder = command.ExportFolder;
+        if (!string.Equals(command.Status, Statuses.Done, StringComparison.Ordinal)
+            || string.IsNullOrWhiteSpace(folder))
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(command.RootPath))
+        {
+            return folder;
+        }
+
+        var relative = Path.GetRelativePath(command.RootPath, folder);
+        if (relative == ".")
+        {
+            return "(корень проекта)";
+        }
+
+        var outsideRoot = relative == ".."
+            || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            || Path.IsPathRooted(relative);
+        return outsideRoot ? folder : relative;
     }
 
     private static void AppendNotes(StringBuilder summary, string title, List<SessionCommandInfo> commands)

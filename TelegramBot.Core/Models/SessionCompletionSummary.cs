@@ -33,4 +33,7 @@ public sealed class SessionCommandInfo
     public string CommandText { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
     public string? ErrorMessage { get; set; }
+
+    /// <summary>Абсолютная папка экспорта, вычисленная Worker из <c>outputFiles</c>; null — экспорта нет.</summary>
+    public string? ExportFolder { get; set; }
 }

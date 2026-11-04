@@ -110,6 +110,7 @@ internal static partial class SqlQueries
                 END,
                 ProcessId = @ProcessId,
                 ErrorMessage = @ErrorMessage,
+                ExportFolder = @ExportFolder,
                 Lease = NULL,
                 NextRetryAt = NULL
             WHERE CommandId = @CommandId
@@ -253,7 +254,7 @@ internal static partial class SqlQueries
 
         // Все не-Deleted строки сессии. Warning плагина — Status=Done и непустой ErrorMessage (см. SessionCompletionSummary.Warned).
         internal const string GetCommandsForCompletion = @"
-            SELECT FilePath, RootPath, CommandText, Status, ErrorMessage
+            SELECT FilePath, RootPath, CommandText, Status, ErrorMessage, ExportFolder
             FROM Commands
             WHERE SessionId = @SessionId
               AND Status != 'Deleted'
