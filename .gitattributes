@@ -61,3 +61,7 @@
 #*.PDF   diff=astextplain
 #*.rtf   diff=astextplain
 #*.RTF   diff=astextplain
+
+# Workflows and agent docs: identical bytes on every OS/agent, no CRLF-only diffs
+.github/workflows/*.yml text eol=lf
+*.md text eol=lf

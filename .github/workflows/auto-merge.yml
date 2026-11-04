@@ -36,4 +36,3 @@ jobs:
             exit 1
           fi
           gh pr merge "$PR_NUMBER" --repo "$REPOSITORY" --auto --merge
-
