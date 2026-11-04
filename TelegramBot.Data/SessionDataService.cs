@@ -177,15 +177,6 @@ public sealed class SessionDataService(
         return trimmed;
     }
 
-    /// <summary>Возвращает имя пользователя по ID сессии.</summary>
-    public async Task<string?> GetSessionUsernameAsync(int sessionId)
-    {
-        await using var conn = await CreateOpenConnectionAsync();
-        return await conn.QuerySingleOrDefaultAsync<string>(
-            SqlQueries.Sessions.GetUsername,
-            new { SessionId = sessionId });
-    }
-
     /// <summary>Возвращает статус сессии владельца или null, если сессии нет / чужая / удалена.</summary>
     public async Task<SessionStatus?> GetSessionsStatusAsync(int sessionId, long userId)
     {

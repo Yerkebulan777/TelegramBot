@@ -29,7 +29,7 @@ internal static class WindowUtil
     /// <summary>
     /// Перечисляет все top-level окна, соответствующие указанным критериям.
     /// </summary>
-    internal static List<IntPtr> GetTopLevelWindows(string? className = null, string? windowTitle = null, uint? processId = null)
+    internal static List<IntPtr> GetTopLevelWindows(string? className = null, uint? processId = null)
     {
         var result = new List<IntPtr>();
 
@@ -46,15 +46,6 @@ internal static class WindowUtil
                 {
                     var actualClass = GetWindowClassName(hwnd);
                     if (!string.Equals(actualClass, className, StringComparison.Ordinal))
-                    {
-                        return true;
-                    }
-                }
-
-                if (windowTitle != null)
-                {
-                    var actualTitle = GetWindowTitle(hwnd);
-                    if (!actualTitle.Contains(windowTitle, StringComparison.OrdinalIgnoreCase))
                     {
                         return true;
                     }
@@ -85,7 +76,7 @@ internal static class WindowUtil
     /// <summary>
     /// Перечисляет дочерние окна указанного родителя, соответствующие критериям.
     /// </summary>
-    internal static List<IntPtr> EnumerateChildWindows(IntPtr parentHwnd, string? className = null, string? windowTitle = null)
+    internal static List<IntPtr> EnumerateChildWindows(IntPtr parentHwnd, string? className = null)
     {
         var result = new List<IntPtr>();
 
@@ -97,15 +88,6 @@ internal static class WindowUtil
                 {
                     var actualClass = GetWindowClassName(hwnd);
                     if (!string.Equals(actualClass, className, StringComparison.Ordinal))
-                    {
-                        return true;
-                    }
-                }
-
-                if (windowTitle != null)
-                {
-                    var actualTitle = GetWindowTitle(hwnd);
-                    if (!string.Equals(actualTitle, windowTitle, StringComparison.Ordinal))
                     {
                         return true;
                     }
