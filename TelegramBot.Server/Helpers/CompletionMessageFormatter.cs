@@ -27,8 +27,6 @@ public static class CompletionMessageFormatter
         _ = summary.Append('\n').Append(StatusLine(failed.Count > 0, warned.Count > 0)).Append(duration);
         AppendNotes(summary, "Ошибка:", failed);
         AppendNotes(summary, "Предупреждение:", warned);
-        // В конце: при обрезке по лимиту Telegram первыми теряются папки, а не статус и причины ошибок.
-        AppendExportFolders(summary, session);
         return ClampToTelegramLimit(summary);
     }
 
@@ -59,27 +57,25 @@ public static class CompletionMessageFormatter
         var project = string.IsNullOrWhiteSpace(session.ProjectName) ? "—" : session.ProjectName.Trim();
         var commandText = commands.Count == 0 ? "—" : string.Join(", ", commands);
         _ = summary.Append(commandText).Append('\n').Append(project);
-        AppendCappedLines(summary, fileNames.Count == 0 ? ["—"] : fileNames);
-    }
 
-    private static void AppendExportFolders(StringBuilder summary, SessionCompletionSummary session)
-    {
         var folders = session.Commands
-            .Select(RelativeExportFolder)
+            .Select(command => SectionExportFolder(command, project))
             .OfType<string>()
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
-        if (folders.Count == 0)
+        if (folders.Count > 0)
         {
-            return;
+            AppendCappedLines(summary, folders);
         }
 
-        _ = summary.Append("\n\nПапка экспорта:");
-        AppendCappedLines(summary, folders);
+        AppendCappedLines(summary, fileNames.Count == 0 ? ["—"] : fileNames);
     }
 
-    /// <summary>Папка экспорта (её определяет Worker) относительно корня проекта; вне корня или без корня — как есть.</summary>
-    private static string? RelativeExportFolder(SessionCommandInfo command)
+    /// <summary>
+    /// Папка экспорта (её определяет Worker) — часть пути после имени проекта и до папки раздела включительно
+    /// (<c>01_PROJECT\{раздел}</c>); имя проекта не повторяем. Если проект в пути не найден — путь как есть.
+    /// </summary>
+    private static string? SectionExportFolder(SessionCommandInfo command, string project)
     {
         var folder = command.ExportFolder;
         if (!string.Equals(command.Status, Statuses.Done, StringComparison.Ordinal)
@@ -88,21 +84,15 @@ public static class CompletionMessageFormatter
             return null;
         }
 
-        if (string.IsNullOrWhiteSpace(command.RootPath))
+        var segments = folder.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
+        var projectIndex = Array.FindLastIndex(segments, s => string.Equals(s, project, StringComparison.OrdinalIgnoreCase));
+        if (projectIndex < 0)
         {
             return folder;
         }
 
-        var relative = Path.GetRelativePath(command.RootPath, folder);
-        if (relative == ".")
-        {
-            return "(корень проекта)";
-        }
-
-        var outsideRoot = relative == ".."
-            || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
-            || Path.IsPathRooted(relative);
-        return outsideRoot ? folder : relative;
+        var tail = segments.Skip(projectIndex + 1).Take(2).ToArray();
+        return tail.Length == 0 ? null : string.Join(Path.DirectorySeparatorChar, tail);
     }
 
     private static void AppendNotes(StringBuilder summary, string title, List<SessionCommandInfo> commands)
