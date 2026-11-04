@@ -72,11 +72,11 @@ jobs:
         run: |
           set -euo pipefail
           git add -N .
-          if git diff --name-only | grep -Ei '^(\.github/|\.githooks/|AGENTS\.md$|CLAUDE\.md$)'; then
+          if git diff --name-only HEAD | grep -Ei '^(\.github/|\.githooks/|AGENTS\.md$|CLAUDE\.md$)'; then
             echo 'Refusing changes to automation or agent instructions.' >&2
             exit 1
           fi
-          git diff --binary > "$RUNNER_TEMP/codex.patch"
+          git diff --binary HEAD > "$RUNNER_TEMP/codex.patch"
           if [ -s "$RUNNER_TEMP/codex.patch" ]; then
             echo 'has_patch=true' >> "$GITHUB_OUTPUT"
           fi
