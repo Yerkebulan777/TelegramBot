@@ -22,6 +22,7 @@ dotnet build TelegramBot.slnx
 - `RootPathSetup` — заявка 30 мин; активный корень меняет только admin в Telegram; ошибка чтения admin → fail-closed
 - `Async` suffix; без `async void` / sync-over-async / `ConfigureAwait(false)`
 - BIM: эталон v2026-09-09; XSD в `Docs/BimContract/`
+- БД в Docker: `docker exec postgres_telegram psql -U postgres -d telegram_bot -c "SELECT ..."` (без пароля, только чтение); детали — AGENTS.md → PostgreSQL
 
 ## GitNexus
 

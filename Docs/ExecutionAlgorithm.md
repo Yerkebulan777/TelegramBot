@@ -53,8 +53,8 @@ Priority (меньше = раньше): PDF/DWG (1) → NWC (2) → IFC/RESAVE (
 | Revit без ResultFile | retry policy |
 | `MERGEDWG` status JSON `success=true` | `Done` |
 | `MERGEDWG` status JSON `success=false` / битый JSON | permanent `Failed` |
-| `MERGEDWG` status отсутствует / sharing после retry | retry|permanent по exit |
-| wrapper без ResultFile, exit 0 / ≠0 | `Done` / retry|permanent |
+| `MERGEDWG` status отсутствует / sharing после retry | retry / permanent по exit |
+| wrapper без ResultFile, exit 0 / ≠0 | `Done` / retry / permanent |
 | timeout | kill, `Failed` без retry |
 
 stdout/stderr: 64 KiB capture. После `WaitForExitAsync` sync `WaitForExit` ограничен 10 с (drain redirected pipes); таймаут → kill дерева. Valid ResultFile удаляется с TaskFile. После Revit — фоновый `RevitTemporaryDirectoryCleaner` (`RBF-{GUID}` под `%TEMP%`). При ошибке записи БД файлы сохраняются; Worker отпускает lease в `pending` (`NextRetryAt` ≈ now+15 с). Следующий claim, если ResultFile валиден, закрывает команду без нового Process.Start; иначе ResultFile → `.previous` и повторный запуск.
@@ -65,6 +65,7 @@ stdout/stderr: 64 KiB capture. После `WaitForExitAsync` sync `WaitForExit` 
 
 Permanent: plugin failed/cancelled (кроме open-retry выше), schema/invalid XML, битый MERGEDWG JSON, permanent exit codes, missing/invalid file or path, unsupported command, timeout. ACL/UNC/`UnauthorizedAccessException` / access denied — transient, как retry policy.  
 Transient: `RetryDelayBaseSeconds × 2^RetryCount + jitter`; после `MaxRetries` → `Failed`. Следующий poll подбирает по `NextRetryAt`.  
+Между попытками команда в `pending` с будущим `NextRetryAt`, `StartedAt` очищен, процесса нет. При defaults (60 с, 5 попыток) пауз суммарно ≈ 31 мин; в сообщении о пропущенных дублях такая команда показана как «ожидает запуска».  
 `ScheduleRetry` и terminal `UpdateStatus` — только `Status='processing'` и `Lease` claim'а; иначе no-op.
 
 ## 6. Завершение и доставка

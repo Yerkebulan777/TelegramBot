@@ -81,6 +81,19 @@ Polling (1s) → lease cleanup → ClaimPendingCommands → Prepare → Start �
 - Session + Commands — одна транзакция с user-level xact lock (`AdvisoryLockIds.UserQueue`) и пересчётом дневного лимита
 - Смена RootPath: ошибка чтения admin → отказ (fail-closed), не пропуск «admin ещё не задан»
 
+### Доступ к БД для диагностики
+
+БД — контейнер Docker `postgres_telegram` (PostgreSQL 18, база `telegram_bot`, пользователь `postgres`, порт `127.0.0.1:5432`; см. `docker-compose.yml`). Пароль не нужен: запросы идут через `docker exec` по локальному сокету. `psql` на хосте не установлен.
+
+```bash
+docker exec postgres_telegram psql -U postgres -d telegram_bot -c "SELECT ..."
+```
+
+- Имена таблиц и колонок без кавычек → в нижнем регистре (`commands`, `commandid`); регистр в запросе не важен
+- Только чтение (`SELECT`); не менять данные и пароль без запроса пользователя
+- «pending, но не запускается»: смотреть `nextretryat`, `retrycount`, `errormessage` в `commands` (ожидание retry — [ExecutionAlgorithm §5](Docs/ExecutionAlgorithm.md)); `status='Deleted'` с `retrycount`=5 и кодом выхода — все попытки упали
+- Логи Worker/Server: `%USERPROFILE%\Documents\TelegramBot\Logs\{Worker,Server}`
+
 ## Logging и стиль
 
 - Structured templates, без интерполяции; `IsEnabled()` для дорогих вычислений
