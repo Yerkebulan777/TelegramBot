@@ -1,0 +1,39 @@
+name: Enable auto-merge
+
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review]
+    branches: [master]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  enable:
+    if: >-
+      !github.event.pull_request.draft &&
+      github.event.pull_request.user.login == github.repository_owner &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enable auto-merge after verifying branch protection
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROTECTION_TOKEN: ${{ secrets.AUTOFIX_GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          protection=$(GH_TOKEN="$PROTECTION_TOKEN" gh api "repos/$REPOSITORY/branches/master/protection")
+          checks=$(jq -r '.required_status_checks.contexts[]' <<< "$protection")
+          if ! grep -Fxq build <<< "$checks"; then
+            echo 'The build status must be required on master before auto-merge is enabled.' >&2
+            exit 1
+          fi
+          if [ "$(jq -r '.required_conversation_resolution.enabled' <<< "$protection")" != true ]; then
+            echo 'Conversation resolution must be required before auto-merge is enabled.' >&2
+            exit 1
+          fi
+          gh pr merge "$PR_NUMBER" --repo "$REPOSITORY" --auto --merge
+

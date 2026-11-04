@@ -62,6 +62,12 @@ Release Build Server сам вызывает `scripts\build-signed-installer.ps1
 
 CI: неподписанный Setup — `dotnet build Installer\Installer.build.proj -t:Installer`.
 
+### Автоматизация PR
+
+Для auto-merge в настройках репозитория включите `Allow auto-merge` и защитите `master`: обязательная проверка GitHub Actions `build` и разрешение всех обсуждений. Workflow включает auto-merge только для PR владельца из этого репозитория; при отсутствии обязательной проверки `build` он завершится ошибкой.
+
+При неуспешном CI для такого PR Codex может подготовить одно исправление и отправить его в исходную ветку. Добавьте в GitHub Actions secrets `OPENAI_API_KEY` и `AUTOFIX_GITHUB_TOKEN`: последний — отдельный fine-grained GitHub token с доступом только к этому репозиторию и правами Contents: read and write и Administration: read (для проверки защиты ветки). Push через этот токен повторно запускает CI. PR из fork, draft и повторные неудачи после автоматического исправления не обрабатываются; замечания review автоматически не исправляются. Для Codex нужен доступ к OpenAI API с доступным балансом.
+
 ### Смена рабочей папки
 
 Пуск → TelegramBot → Изменить рабочую папку → в течение 30 мин подтвердить в `/help` администратором. Переустановка не нужна; уже созданные задания сохраняют свой снимок пути.
