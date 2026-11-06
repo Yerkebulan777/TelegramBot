@@ -6,5 +6,7 @@ public class SessionCommands
     public string Command { get; set; } = string.Empty;
     public string FileName { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
+    public string? ErrorMessage { get; set; }
+    public string? RootPath { get; set; }
     public int CommandId { get; set; }
 }

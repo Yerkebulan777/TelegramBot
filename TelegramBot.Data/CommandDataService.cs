@@ -211,13 +211,13 @@ public sealed class CommandDataService(
         }
     }
 
-    /// <summary>Читает завершённую команду для создания нового задания.</summary>
-    public async Task<CommandRerunSnapshot?> GetCommandRerunSnapshotAsync(int commandId, long userId)
+    /// <summary>Читает завершённые команды владельца, при необходимости ограничивая сессией.</summary>
+    public async Task<List<CommandRerunSnapshot>> GetCommandRerunSnapshotsAsync(int[] commandIds, int? sessionId, long userId)
     {
         await using var conn = await CreateOpenConnectionAsync();
-        return await conn.QuerySingleOrDefaultAsync<CommandRerunSnapshot>(
-            SqlQueries.Commands.GetRerunSnapshot,
-            new { CommandId = commandId, UserId = userId });
+        return (await conn.QueryAsync<CommandRerunSnapshot>(
+            SqlQueries.Commands.GetRerunSnapshots,
+            new { CommandIds = commandIds, SessionId = sessionId, UserId = userId })).ToList();
     }
 
     /// <summary>Мягкое удаление команды владельца. processing не удаляется.</summary>

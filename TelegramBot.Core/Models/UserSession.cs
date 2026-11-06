@@ -13,6 +13,8 @@ public class UserSession
 
     /// <summary>Текущий фильтр в /status: ALL, ACTIVE, DONE, FAILED.</summary>
     public string StatusFilter { get; set; } = "ALL";
+    public (int SessionId, string Filter)? RerunSelection { get; set; }
+    public HashSet<int> RerunCommandIds { get; } = [];
 
     /// <summary>False until the first user interaction on this session (slash command, text message, or callback).
     /// Used to detect stale sessions (after restart, idle eviction, or first run) and redirect to /start once.</summary>
@@ -41,6 +43,8 @@ public class UserSession
         SessionId = 0;
         // Cleanup owns LastUserMessageId; resetting the view must preserve failed deletions.
         StatusFilter = "ALL";
+        RerunSelection = null;
+        RerunCommandIds.Clear();
         AwaitingRootPath = false;
     }
 }

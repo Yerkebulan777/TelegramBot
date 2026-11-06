@@ -33,7 +33,7 @@ internal static partial class SqlQueries
             RETURNING CommandText, FilePath";
 
         internal const string GetBySession = @"
-            SELECT c.CommandText AS Command, c.FilePath AS FileName, c.Status, c.CommandId
+            SELECT c.CommandText AS Command, c.FilePath AS FileName, c.Status, c.CommandId, c.ErrorMessage, c.RootPath
             FROM Commands c
             JOIN Sessions s ON s.SessionId = c.SessionId
             WHERE c.SessionId = @SessionId
@@ -84,22 +84,17 @@ internal static partial class SqlQueries
               AND s.Status != 'Deleted'
             LIMIT 1;";
 
-        internal const string GetRerunSnapshot = @"
-            SELECT c.CommandId AS SourceCommandId,
-                   c.CommandText,
-                   c.FilePath,
-                   c.RootPath,
-                   c.Priority,
-                   s.ProjectName
+        internal const string GetRerunSnapshots = @"
+            SELECT c.CommandId AS SourceCommandId, c.CommandText, c.FilePath, c.RootPath, c.Priority, s.ProjectName
             FROM Commands c
             JOIN Sessions s ON s.SessionId = c.SessionId
-            WHERE c.CommandId = @CommandId
+            WHERE c.CommandId = ANY(@CommandIds)
+              AND (@SessionId::integer IS NULL OR c.SessionId = @SessionId)
               AND c.Status IN ('Done', 'Failed')
               AND c.FilePath IS NOT NULL
               AND c.RootPath IS NOT NULL
               AND s.UserId = @UserId
-              AND s.Status != 'Deleted'
-            LIMIT 1;";
+              AND s.Status != 'Deleted';";
 
         internal const string UpdateStatus = @"
             UPDATE Commands

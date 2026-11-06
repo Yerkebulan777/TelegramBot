@@ -95,7 +95,8 @@ public class KeyboardBuilder(FileSystemBrowser fileNavigationService)
         });
 
     public InlineKeyboardMarkup GetSessionCommandsKeyboard(
-        List<SessionCommands> sessionCommands, int sessionId, string selectedFilter, int page = 0)
+        List<SessionCommands> sessionCommands, int sessionId, string selectedFilter, int page = 0,
+        HashSet<int>? rerunSelection = null)
     {
         var buttons = new List<List<InlineKeyboardButton>>();
 
@@ -136,6 +137,16 @@ public class KeyboardBuilder(FileSystemBrowser fileNavigationService)
             InlineKeyboardButton.WithCallbackData(deleteAllLabel, deleteAllCallback)
         ]);
 
+        if (isFiltered)
+        {
+            buttons.Add(rerunSelection is null
+                ? [InlineKeyboardButton.WithCallbackData("🔁 Выбрать файлы для повтора", $"{CallbackPrefixes.RerunSelection}{sessionId}:{selectedFilter}")]
+                : [
+                    InlineKeyboardButton.WithCallbackData($"🔁 Повторить ({rerunSelection.Count})", $"{CallbackPrefixes.RerunSelected}{sessionId}:{selectedFilter}"),
+                    InlineKeyboardButton.WithCallbackData("Отмена", $"{CallbackPrefixes.RerunSelection}{sessionId}:{selectedFilter}")
+                ]);
+        }
+
         var visibleCommands = string.IsNullOrEmpty(selectedFilter)
             || string.Equals(selectedFilter, "ALL", StringComparison.OrdinalIgnoreCase)
             || string.Equals(selectedFilter, "SUMMARY", StringComparison.OrdinalIgnoreCase)
@@ -146,16 +157,21 @@ public class KeyboardBuilder(FileSystemBrowser fileNavigationService)
 
         foreach (var sessionCommand in visibleCommands.Skip(clampedFilePage * SessionsPageSize).Take(SessionsPageSize))
         {
-            var statusIcon = GetCommandStatusIcon(sessionCommand.Status);
+            var statusIcon = sessionCommand.Status == Statuses.Done && !string.IsNullOrWhiteSpace(sessionCommand.ErrorMessage)
+                ? "⚠️" : GetCommandStatusIcon(sessionCommand.Status);
             var fileName = Path.GetFileName(sessionCommand.FileName);
             var commandPrefix = isFiltered || uniqueCommands.Count == 1 ? "" : $"{sessionCommand.Command}: ";
-            var label = $"{statusIcon} {commandPrefix}{fileName}";
+            var label = $"{(rerunSelection?.Contains(sessionCommand.CommandId) == true ? "☑️ " : "")}{statusIcon} {commandPrefix}{fileName}";
+
+            var callback = rerunSelection is not null && sessionCommand.Status is Statuses.Done or Statuses.Failed
+                ? $"{CallbackPrefixes.RerunToggle}{sessionCommand.CommandId}:{selectedFilter}:{clampedFilePage}"
+                : $"{CallbackPrefixes.DeleteCommand}{sessionCommand.CommandId}:{selectedFilter}";
 
             buttons.Add(
             [
                 InlineKeyboardButton.WithCallbackData(
                     TruncateListButtonText(label),
-                    $"{CallbackPrefixes.DeleteCommand}{sessionCommand.CommandId}:{selectedFilter}")
+                    callback)
             ]);
         }
 

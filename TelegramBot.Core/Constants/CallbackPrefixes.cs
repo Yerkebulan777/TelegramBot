@@ -83,6 +83,10 @@ public static class CallbackPrefixes
     /// <summary>Повторный запуск команды. Аргумент: "commandId:filter".</summary>
     public const string RerunCommand = "RERUNCMD:";
 
+    public const string RerunSelection = "RERUNSEL:";
+    public const string RerunToggle = "RERUNTOGGLE:";
+    public const string RerunSelected = "RERUNSELECTED:";
+
     /// <summary>Изменение общего корневого UNC-пути.</summary>
     public const string RootPath = "ROOTPATH:";
 

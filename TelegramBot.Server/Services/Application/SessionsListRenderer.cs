@@ -75,17 +75,22 @@ public sealed class SessionsListRenderer(
                 var totalInGroup = group.Count();
                 var doneInGroup = group.Count(c => c.Status == Statuses.Done);
                 var failedInGroup = group.Count(c => c.Status == Statuses.Failed);
+                var warnedInGroup = group.Count(c => c.Status == Statuses.Done && !string.IsNullOrWhiteSpace(c.ErrorMessage));
                 var processingInGroup = group.Count(c => c.Status == Statuses.Processing);
                 var filesLabel = totalInGroup == 1 ? "файл" : "файлов";
 
                 var groupStatusIcon = "⏳";
-                if (doneInGroup == totalInGroup)
-                {
-                    groupStatusIcon = "✅";
-                }
-                else if (failedInGroup > 0)
+                if (failedInGroup > 0)
                 {
                     groupStatusIcon = "❌";
+                }
+                else if (warnedInGroup > 0)
+                {
+                    groupStatusIcon = "⚠️";
+                }
+                else if (doneInGroup == totalInGroup)
+                {
+                    groupStatusIcon = "✅";
                 }
                 else if (processingInGroup > 0)
                 {
@@ -97,8 +102,27 @@ public sealed class SessionsListRenderer(
 
         var commandsText = string.Join("\n", commandLines);
 
-        return $"{header}\n" +
-               $"━━━━━━━━━━━━━━━━━━━━\n" +
-               $"{commandsText}";
+        var text = $"{header}\n━━━━━━━━━━━━━━━━━━━━\n{commandsText}";
+        foreach (var command in sessionCommands.Where(c => c.Status == Statuses.Failed
+                     || !string.IsNullOrWhiteSpace(c.ErrorMessage)))
+        {
+            var file = Path.GetFileName(command.FileName);
+            if (file.Length > 80) file = file[..77] + "…";
+            var reason = CompletionMessageFormatter.FormatReason(new SessionCommandInfo
+            {
+                FilePath = command.FileName, RootPath = command.RootPath, ErrorMessage = command.ErrorMessage
+            });
+            if (reason.Length > 100) reason = reason[..99] + "…";
+            var label = CompletionMessageFormatter.StatusLabel(command.Status);
+            var line = $"\n{label} · {command.Command} · {file}: {reason}";
+            if (text.Length + line.Length > 3500)
+            {
+                text += "\n… Подробности — по кнопке файла.";
+                break;
+            }
+            text += line;
+        }
+
+        return text;
     }
 }

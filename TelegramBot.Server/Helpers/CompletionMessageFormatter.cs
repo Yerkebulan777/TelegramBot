@@ -33,6 +33,13 @@ public static class CompletionMessageFormatter
     private static string StatusLine(bool hasErrors, bool hasWarnings) =>
         hasErrors ? "❌ есть ошибки" : hasWarnings ? "⚠️ есть предупреждения" : "✅ выполнено без ошибок";
 
+    public static string StatusLabel(string status) => status switch
+    {
+        Statuses.Failed => "❌ Ошибка",
+        Statuses.Done => "⚠️ Предупреждение",
+        _ => "⚠️ Последняя ошибка"
+    };
+
     private static void AppendJobLines(StringBuilder summary, SessionCompletionSummary session)
     {
         var commands = new List<string>();
@@ -148,7 +155,7 @@ public static class CompletionMessageFormatter
     }
 
     /// <summary>Оставляет первую строку причины (без стека) и обрезает до <see cref="MaxReasonLength"/>.</summary>
-    private static string FormatReason(SessionCommandInfo command)
+    public static string FormatReason(SessionCommandInfo command)
     {
         var errorMessage = command.ErrorMessage;
         if (string.IsNullOrWhiteSpace(errorMessage))
