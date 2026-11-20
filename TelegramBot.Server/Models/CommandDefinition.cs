@@ -23,6 +23,7 @@ public static class CommandCatalog
         new(CommandCodes.Nwc, "Export to NWC", CallbackPrefixes.Nwc, CommandGroup.Export),
         new(CommandCodes.Ifc, "Export to IFC", CallbackPrefixes.Ifc, CommandGroup.Export),
         new(CommandCodes.Data, "Export DATA", CallbackPrefixes.Data, CommandGroup.Export),
+        new(CommandCodes.Vrpack, "Export VRPACK", CallbackPrefixes.Vrpack, CommandGroup.Export),
         new(CommandCodes.ClashRep, "Clash Report", CallbackPrefixes.ClashRep, CommandGroup.Automation), // FileConvert пока; planned — Navisworks AddIn
         new(CommandCodes.Resave, "Resave RVT", CallbackPrefixes.Resave, CommandGroup.Automation),
         new(CommandCodes.MergeDwg, "Merge DWG", CallbackPrefixes.MergeDwg, CommandGroup.Automation),

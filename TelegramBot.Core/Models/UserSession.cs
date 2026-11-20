@@ -26,6 +26,9 @@ public class UserSession
     public string RootPath { get; private set; } = string.Empty;
     public bool AwaitingRootPath { get; set; }
 
+    /// <summary>Активный поток /ask (выбор модели с DATA-экспортом и ввод вопроса).</summary>
+    public AskFlow Ask { get; } = new();
+
     /// <summary>Message ID of the last user-sent message (slash command or reply keyboard button).</summary>
     public int? LastUserMessageId { get; set; }
 
@@ -46,5 +49,6 @@ public class UserSession
         RerunSelection = null;
         RerunCommandIds.Clear();
         AwaitingRootPath = false;
+        Ask.End();
     }
 }

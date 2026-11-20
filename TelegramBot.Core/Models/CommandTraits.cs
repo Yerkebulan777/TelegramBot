@@ -8,7 +8,8 @@ namespace TelegramBot.Core.Models;
 public static class CommandTraits
 {
     public static bool RequiresRevit(string commandCode) => commandCode.ToUpperInvariant() is
-        CommandCodes.Pdf or CommandCodes.Dwg or CommandCodes.Nwc or CommandCodes.Data or CommandCodes.Ifc or CommandCodes.Resave;
+        CommandCodes.Pdf or CommandCodes.Dwg or CommandCodes.Nwc or CommandCodes.Data or CommandCodes.Ifc
+        or CommandCodes.Vrpack or CommandCodes.Resave;
 
     public static ProcessLaunchGateKind GetLaunchGate(string commandCode) =>
         RequiresRevit(commandCode) ? ProcessLaunchGateKind.Revit
@@ -20,7 +21,7 @@ public static class CommandTraits
         CommandCodes.Pdf or CommandCodes.Dwg => CommandPriorities.Critical,
         CommandCodes.Nwc => CommandPriorities.High,
         CommandCodes.Ifc or CommandCodes.Resave => CommandPriorities.Medium,
-        CommandCodes.Data => CommandPriorities.Low,
+        CommandCodes.Data or CommandCodes.Vrpack => CommandPriorities.Low,
         _ => CommandPriorities.Default,
     };
 }

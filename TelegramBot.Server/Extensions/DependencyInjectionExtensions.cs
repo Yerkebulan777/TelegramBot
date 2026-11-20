@@ -5,6 +5,7 @@ using TelegramBot.Core.Helpers;
 using TelegramBot.Data;
 using TelegramBot.Server.Services.Application;
 using TelegramBot.Server.Services.Application.Handlers;
+using TelegramBot.Server.Services.Ai;
 using TelegramBot.Server.Services.Infrastructure.FileSystem;
 using TelegramBot.Server.Services.Infrastructure.Status;
 using TelegramBot.Server.Services.Infrastructure.Telegram;
@@ -41,6 +42,16 @@ public static class DependencyInjectionExtensions
             .Validate(options => options.MaximumDeletionAgeHours > options.RetentionHours, "MessageCleanup:MaximumDeletionAgeHours must be greater than RetentionHours")
             .Validate(options => options.BatchSize > 0, "MessageCleanup:BatchSize must be greater than 0")
             .ValidateOnStart();
+
+        _ = services.AddOptions<LlmOptions>()
+            .Bind(configuration.GetSection(LlmOptions.SectionName))
+            .Validate(options => options.TimeoutSeconds > 0, "Llm:TimeoutSeconds must be greater than 0")
+            .Validate(options => options.MaxContextChars > 0, "Llm:MaxContextChars must be greater than 0")
+            .Validate(options => options.MaxQuestionsPerUserPerDay >= 0, "Llm:MaxQuestionsPerUserPerDay must be greater than or equal to 0")
+            .ValidateOnStart();
+
+        _ = services.AddSingleton<AskDataService>();
+        _ = services.AddSingleton<LlmClient>();
 
         _ = services.AddSingleton<CallbackHandlerBase, FileSelectionHandler>();
         _ = services.AddSingleton<CallbackHandlerBase, CommandToggleHandler>();

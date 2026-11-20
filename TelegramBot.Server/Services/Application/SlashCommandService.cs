@@ -9,6 +9,7 @@ using TelegramBot.Core.Models;
 using TelegramBot.Data;
 using TelegramBot.Server.Helpers;
 using TelegramBot.Server.Models;
+using TelegramBot.Server.Services.Ai;
 using TelegramBot.Server.Services.Infrastructure.Telegram;
 
 namespace TelegramBot.Server.Services.Application;
@@ -21,12 +22,23 @@ public sealed class SlashCommandService(
     SessionsListRenderer sessionsListRenderer,
     IOptions<FileSystemOptions> fileSystemOptions,
     IOptions<RateLimitOptions> rateLimitOptions,
+    IOptions<LlmOptions> llmOptions,
+    AskDataService askDataService,
+    LlmClient llmClient,
     RootPathProvider rootPathProvider,
     UncRootPathValidator uncRootPathValidator,
     ILogger<SlashCommandService> logger)
 {
+    private const int MaxAskModels = 10;
+    private const int MaxAnswerChars = 4000;
+
+    private const string AskSystemPrompt =
+        "Ты BIM-ассистент строительной компании. Отвечай только по данным из приложенной сводки модели Revit. "
+        + "Если ответа в данных нет — так и скажи. Отвечай кратко, по-русски.";
+
     private readonly FileSystemOptions _fileSystemOptions = fileSystemOptions.Value;
     private readonly RateLimitOptions _rateLimitOptions = rateLimitOptions.Value;
+    private readonly LlmOptions _llmOptions = llmOptions.Value;
 
     public async Task HandleUserCommandAsync(Message message, UserSession session, CancellationToken cancellationToken = default)
     {
@@ -41,6 +53,12 @@ public sealed class SlashCommandService(
         {
             logger.LogDebug("Root path submitted: user={UserId}", userId);
             await TrySetRootPathAsync(message, session, cancellationToken);
+            return;
+        }
+
+        if (session.Ask.IsAwaiting && !command.StartsWith('/'))
+        {
+            await HandleAskTextAsync(rawText, userId, session, cancellationToken);
             return;
         }
 
@@ -71,6 +89,11 @@ public sealed class SlashCommandService(
             case "/export":
                 logger.LogDebug("/export: user={Username} ({UserId})", username, userId);
                 await StartCommandSelectionAsync(userId, session, CommandGroup.Export, cancellationToken);
+                break;
+
+            case "/ask":
+                logger.LogDebug("/ask: user={Username} ({UserId})", username, userId);
+                await BeginAskAsync(userId, session, cancellationToken);
                 break;
 
             case "/status":
@@ -308,9 +331,10 @@ public sealed class SlashCommandService(
             : null;
         var helpText = new StringBuilder()
             .AppendLine("Доступные команды:\n")
-            .AppendLine("/export — экспорт файлов в PDF, DWG, NWC, IFC")
+            .AppendLine("/export — экспорт файлов в PDF, DWG, NWC, IFC, VRPACK")
             .AppendLine("/automation — автоматизация задач связанными с BIM")
             .AppendLine("/status — статус выполнения задач и управление сессиями")
+            .AppendLine("/ask — вопрос по данным модели (нужен экспорт DATA)")
             .AppendLine("/help — справка по командам")
             .AppendLine()
             .AppendLine($"Корневой путь: {rootPath}")
@@ -325,6 +349,155 @@ public sealed class SlashCommandService(
 
         _ = await messageTrackingService.TrackAsync(response, session);
     }
+
+    internal async Task BeginAskAsync(long userId, UserSession session, CancellationToken cancellationToken = default)
+    {
+        if (!IsLlmConfigured())
+        {
+            logger.LogWarning("Ask blocked: user={UserId}, reason=llm_not_configured", userId);
+            _ = await messageTrackingService.TrackAsync(
+                outputService.SendMessageAsync(userId, "ИИ-помощник не настроен: добавьте Llm:Endpoint, Llm:ApiKey и Llm:Model в appsettings.Local.json и перезапустите Server.", cancellationToken), session);
+            return;
+        }
+
+        session.Ask.End();
+
+        var exports = await askDataService.GetLatestDataExportsAsync(userId, MaxAskModels);
+        if (exports.Count == 0)
+        {
+            logger.LogDebug("Ask blocked: user={UserId}, reason=no_data_exports", userId);
+            _ = await messageTrackingService.TrackAsync(
+                outputService.SendMessageAsync(userId, "Нет данных для вопросов. Сначала выполните экспорт DATA для модели (/export), затем повторите /ask.", cancellationToken), session);
+            return;
+        }
+
+        var list = new StringBuilder("По какой модели вопрос?\n\n");
+        for (var i = 0; i < exports.Count; i++)
+        {
+            list.AppendLine($"{i + 1}. {Path.GetFileName(exports[i].FilePath)}");
+        }
+
+        list.Append("\nОтправьте номер модели.");
+        _ = await messageTrackingService.TrackAsync(
+            outputService.SendMessageAsync(userId, list.ToString(), cancellationToken), session);
+
+        session.Ask.Begin(exports.Select(export => new AskModel(export.FilePath, export.ExportFolder)));
+    }
+
+    private async Task HandleAskTextAsync(string text, long userId, UserSession session, CancellationToken cancellationToken)
+    {
+        if (session.Ask.SelectedIndex is null)
+        {
+            if (!int.TryParse(text.Trim(), out var number) || !session.Ask.TrySelect(number))
+            {
+                logger.LogDebug("Ask selection invalid: user={UserId}", userId);
+                _ = await messageTrackingService.TrackAsync(
+                    outputService.SendMessageAsync(userId, "Введите номер модели из списка, например 1.", cancellationToken), session);
+                return;
+            }
+
+            logger.LogDebug("Ask model selected: user={UserId}, fileLen={FileLen}", userId, session.Ask.Selected.FilePath.Length);
+            _ = await messageTrackingService.TrackAsync(
+                outputService.SendForceReplyAsync(userId,
+                    $"Введите вопрос по модели «{Path.GetFileName(session.Ask.Selected.FilePath)}».", cancellationToken), session);
+            return;
+        }
+
+        await HandleAskQuestionAsync(text, userId, session, cancellationToken);
+    }
+
+    private async Task HandleAskQuestionAsync(string question, long userId, UserSession session, CancellationToken cancellationToken)
+    {
+        var model = session.Ask.Selected;
+        var questionText = question.Trim();
+
+        if (questionText.Length == 0)
+        {
+            _ = await messageTrackingService.TrackAsync(
+                outputService.SendMessageAsync(userId, "Введите текст вопроса.", cancellationToken), session);
+            return;
+        }
+
+        if (!await askDataService.TryRegisterQuestionAsync(userId, model.FilePath, _llmOptions.MaxQuestionsPerUserPerDay))
+        {
+            logger.LogDebug("Ask blocked: user={UserId}, reason=daily_question_limit, limit={Limit}",
+                userId, _llmOptions.MaxQuestionsPerUserPerDay);
+            _ = await messageTrackingService.TrackAsync(
+                outputService.SendMessageAsync(userId,
+                    $"Дневной лимит вопросов исчерпан ({_llmOptions.MaxQuestionsPerUserPerDay}/день). Попробуйте завтра.", cancellationToken), session);
+            session.Ask.End();
+            return;
+        }
+
+        var dataPath = Path.Combine(model.ExportFolder, Path.GetFileNameWithoutExtension(model.FilePath) + ".md");
+        if (!File.Exists(dataPath))
+        {
+            logger.LogWarning("Ask blocked: user={UserId}, reason=data_file_missing", userId);
+            _ = await messageTrackingService.TrackAsync(
+                outputService.SendMessageAsync(userId, "Файл данных DATA не найден на диске. Выполните экспорт DATA заново (/export).", cancellationToken), session);
+            session.Ask.End();
+            return;
+        }
+
+        string dataContext;
+        try
+        {
+            dataContext = await File.ReadAllTextAsync(dataPath, cancellationToken);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(ex, "Ask blocked: user={UserId}, reason=data_file_read_failed", userId);
+            _ = await messageTrackingService.TrackAsync(
+                outputService.SendMessageAsync(userId, "Не удалось прочитать файл данных DATA. Выполните экспорт DATA заново (/export).", cancellationToken), session);
+            session.Ask.End();
+            return;
+        }
+
+        if (dataContext.Length > _llmOptions.MaxContextChars)
+        {
+            dataContext = dataContext[.._llmOptions.MaxContextChars];
+        }
+
+        using var typingCts = new CancellationTokenSource();
+        var typingTask = TypingLoopAsync(userId, typingCts.Token);
+        try
+        {
+            string answer;
+            try
+            {
+                answer = await llmClient.CompleteAsync(
+                    AskSystemPrompt,
+                    $"{questionText}\n\nСводка модели Revit (экспорт DATA):\n{dataContext}",
+                    cancellationToken);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.Text.Json.JsonException)
+            {
+                logger.LogWarning("Ask failed: user={UserId}, reason={Reason}", userId, ex.Message);
+                _ = await messageTrackingService.TrackAsync(
+                    outputService.SendMessageAsync(userId, ex.Message, cancellationToken), session);
+                return;
+            }
+
+            var answerMessage = await outputService.SendNotificationAsync(userId, TruncateAnswer(answer), cancellationToken);
+            _ = await messageTrackingService.TrackAsync(answerMessage, session, TrackedMessageKinds.AskAnswer);
+        }
+        finally
+        {
+            await typingCts.CancelAsync();
+            try { await typingTask; } catch (OperationCanceledException) { }
+
+            session.Ask.End();
+        }
+    }
+
+    private bool IsLlmConfigured() =>
+        !string.IsNullOrWhiteSpace(_llmOptions.Endpoint)
+        && !string.IsNullOrWhiteSpace(_llmOptions.ApiKey)
+        && !string.IsNullOrWhiteSpace(_llmOptions.Model);
+
+    private static string TruncateAnswer(string answer) =>
+        answer.Length <= MaxAnswerChars ? answer : answer[..MaxAnswerChars] + "\n\n…";
+
 
     internal async Task<bool> BeginRootPathUpdateAsync(long userId, UserSession session, CancellationToken cancellationToken = default)
     {

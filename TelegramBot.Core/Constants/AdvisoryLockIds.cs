@@ -33,4 +33,7 @@ public static class AdvisoryLockIds
 
     /// <summary>1-arg: сериализует старт схемы БД между Server и Worker (одна транзакция за раз).</summary>
     public const int SchemaInit = 1_234_573;
+
+    /// <summary>2-arg namespace: <c>(AskQuestion, hashtext(UserId))</c> на запись вопроса /ask и пересчёт дневного лимита.</summary>
+    public const int AskQuestion = 1_234_574;
 }

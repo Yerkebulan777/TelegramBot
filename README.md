@@ -106,6 +106,12 @@ Get-Process TelegramBot.Server -ErrorAction SilentlyContinue
 ## Поведение (кратко)
 
 - Очередь: Worker polling 1 с (`Worker:FallbackPollingIntervalSeconds`; 0 = 1). Одна операция на файл (`Partition`); разные файлы — до `MaxConcurrentCommands`. Между глобальными запусками Revit — ≥ 15 с, между запусками AutoCAD (`MERGEDWG`) — ≥ 15 с (`ProcessLaunchGate`).
+- `/export` включает `VRPACK` — выгрузка 3D-модели в FBX (папка `10_VRPACK` рядом с проектом) для импорта в Twinmotion/Unity/Unreal.
+- `/ask` — вопросы по модели: бот берёт последний успешный экспорт DATA (`.md`) и отвечает через LLM. Настройки — в `appsettings.Local.json`:
+  ```json
+  { "Llm": { "Endpoint": "https://api.example.com/v1/chat/completions", "ApiKey": "...", "Model": "..." } }
+  ```
+  Лимит по умолчанию 20 вопросов/день (`Llm:MaxQuestionsPerUserPerDay`); без секции `Llm` остальной бот работает, `/ask` отвечает «не настроен».
 - Дубликаты активных пар команда+файл пропускаются; `/status` rerun создаёт новое задание.
 - Уведомления старта/итога — durable outbox (poll 3 с). Итог защищён от интерактивной очистки. Defaults очистки — `MessageCleanupOptions`.
 - Обновление: остановить задачи Server/Worker → Server (миграция схемы) → Worker. Перезапуск из трея — «Перезапустить Server» / «Перезапустить Worker».

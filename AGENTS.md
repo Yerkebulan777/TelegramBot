@@ -54,8 +54,10 @@ Handlers: `FileSelection`, `CommandToggle`, `CommandSelection`, `SessionManageme
 
 | Группа | Коды |
 |---|---|
-| Export | `PDF`, `DWG`, `NWC`, `DATA`, `IFC` |
+| Export | `PDF`, `DWG`, `NWC`, `DATA`, `IFC`, `VRPACK` (FBX в `10_VRPACK`) |
 | Automation | `CLASHREP` (FileConvert; planned Navisworks AddIn), `RESAVE`, `MERGEDWG` (AutoCAD + AutoBIMFusion) |
+
+`/ask` — вопросы по DATA-экспорту: `SlashCommandService` (флоу `AskFlow`), лимит/реестр в `AskQuestions` (`AskDataService`, advisory `AskQuestion`), ответы через `LlmClient` (секция `Llm` в `appsettings.Local.json`).
 
 `FileSystemBrowser`: RootPath → `01_PROJECT` → `01_RVT` (`.rvt` > 50 MiB). Hosted: `ServerTrayHostedService` (иконка в трее), `ServerHealthCheckService` (БД+Telegram, 15 с), `DatabaseInitializerService` (фон, `SchemaReadyGate`), `TelegramBotHostedService` / outbox / cleanup ждут схему.
 
@@ -67,7 +69,7 @@ Polling (1s) → lease cleanup → ClaimPendingCommands → Prepare → Start �
 
 Ограничения: `MaxConcurrentCommands` + одна команда на Partition. `ProcessLaunchGate` — ≥ 15 с между глобальными `Process.Start()` Revit и (отдельно) AutoCAD; выбор gate — `CommandTraits.GetLaunchGate`. `CommandPersistenceException` — не BIM-ошибка; ResultFile сохранять при сбое записи; следующий claim закрывает команду из ResultFile без нового Revit. Worker тоже ждёт `SchemaReadyGate`.
 
-`CommandTraits.RequiresRevit`: PDF, DWG, NWC, DATA, IFC, RESAVE. TaskFile — `REVITBIMFUSION_TASK_FILE` (без контрактных CLI; `/language RUS` допустим).
+`CommandTraits.RequiresRevit`: PDF, DWG, NWC, DATA, IFC, VRPACK, RESAVE. TaskFile — `REVITBIMFUSION_TASK_FILE` (без контрактных CLI; `/language RUS` допустим).
 
 `MERGEDWG`: RVT → папка `{Base}/02_DWG/{relative?}/{RevitFileName}/` (как DrawingExportModule); `.scr` + status JSON (retry/FileShare как ResultFile); `acad.exe /nologo /b`.
 

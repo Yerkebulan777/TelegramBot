@@ -23,6 +23,9 @@ public static class CallbackPrefixes
     /// <summary>Выбор файла IFC.</summary>
     public const string Ifc = "IFC:";
 
+    /// <summary>Выгрузка модели в FBX для VR-движков.</summary>
+    public const string Vrpack = "VRPACK:";
+
     /// <summary>Выбор файла CLASHREP (сейчас FileConvert.exe; planned — Navisworks AddIn).</summary>
     public const string ClashRep = "CLASHREP:";
 

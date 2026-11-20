@@ -88,7 +88,9 @@ public sealed class DatabaseInitializerService(
             _ = await conn.ExecuteAsync(SqlQueries.Schema.EnsureNotificationOutboxColumns, transaction: tx);
             _ = await conn.ExecuteAsync(SqlQueries.Schema.CreateRuntimeSettingsTable, transaction: tx);
             _ = await conn.ExecuteAsync(SqlQueries.Schema.CreateProcessLaunchStateTable, transaction: tx);
+            _ = await conn.ExecuteAsync(SqlQueries.Ask.CreateAskQuestionsTable, transaction: tx);
             _ = await conn.ExecuteAsync(SqlQueries.Schema.CreateIndexes, transaction: tx);
+            _ = await conn.ExecuteAsync(SqlQueries.Ask.CreateAskQuestionIndexes, transaction: tx);
             _ = await conn.ExecuteAsync(SqlQueries.Commands.SoftDeleteLegacyCancelled, transaction: tx);
             _ = await conn.ExecuteAsync(SqlQueries.TrackedMessages.ScheduleDeliveredCompletions, transaction: tx);
             _ = await conn.ExecuteAsync(SqlQueries.TrackedMessages.ScheduleMessagesOfDeletedSessions, transaction: tx);
