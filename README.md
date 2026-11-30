@@ -11,6 +11,13 @@ Windows .NET 10: Telegram-бот ставит задания в PostgreSQL, Work
 
 Оба стартуют после входа (на выделенном ПК — автологон). Почему не Windows Service — [ADR-012](Docs/ADR.md). Server после старта показывает иконку в трее: серая — ещё проверяет, зелёная — БД и Telegram доступны, жёлтая — одно из двух недоступно, красная — оба недоступны. Подсказка при наведении и меню по правой кнопке.
 
+Пункты «Отключить бота» и «Перезапустить бота» в меню трея управляют установленными Server и Worker вместе. Оба сначала останавливают Worker, затем штатно завершают Server. При перезапуске Планировщик Windows запускает Server, затем Worker. После отключения обе задачи запустятся при следующем входе в Windows. Для ручного запуска:
+
+```powershell
+schtasks /run /tn TelegramBotServer
+schtasks /run /tn TelegramBotWorker
+```
+
 Детали pipeline: [Docs/ExecutionAlgorithm.md](Docs/ExecutionAlgorithm.md). Правила для агентов: [AGENTS.md](AGENTS.md).
 
 ## Быстрый старт
@@ -101,7 +108,7 @@ Get-Process TelegramBot.Server -ErrorAction SilentlyContinue
 | Старая служба `TelegramBotServer` в SCM, события **7038** | leftover Windows Service с прошлых Setup; вход службы не умеет cached credentials и падает, если повреждён secure channel (`Test-ComputerSecureChannel` = False) | Удалить службу (`sc.exe delete TelegramBotServer`) и поставить актуальный Setup — задача планировщика этот вход не использует |
 | Процесс стартовал и сразу вышел | нет `appsettings.Local.json` / токена / Postgres | Логи `%USERPROFILE%\Documents\TelegramBot\Logs\Server`; Docker Desktop и контейнер `postgres_telegram` |
 | Иконки в трее нет | процесс не запущен или сессия не интерактивная | `Get-Process TelegramBot.Server`; задача должна быть `InteractiveToken`. Жёлтая/красная иконка — БД или Telegram недоступны; меню → «Открыть логи» |
-| Бот не отвечает, в логе `[ERR]` на каждый апдейт с `FileNotFoundException: System.Runtime.Numerics` | .NET обновился, пока задачи работали: каталог старого рантайма удалён, ленивая загрузка сборки падает | Меню трея → «Перезапустить Server» и «Перезапустить Worker» (ADR-013); вручную — `schtasks /end` + `/run` |
+| Бот не отвечает, в логе `[ERR]` на каждый апдейт с `FileNotFoundException: System.Runtime.Numerics` | .NET обновился, пока задачи работали: каталог старого рантайма удалён, ленивая загрузка сборки падает | Меню трея → «Перезапустить бота» (ADR-013) |
 
 ## Поведение (кратко)
 
@@ -114,7 +121,7 @@ Get-Process TelegramBot.Server -ErrorAction SilentlyContinue
   Лимит по умолчанию 20 вопросов/день (`Llm:MaxQuestionsPerUserPerDay`); без секции `Llm` остальной бот работает, `/ask` отвечает «не настроен».
 - Дубликаты активных пар команда+файл пропускаются; `/status` rerun создаёт новое задание.
 - Уведомления старта/итога — durable outbox (poll 3 с). Итог защищён от интерактивной очистки. Defaults очистки — `MessageCleanupOptions`.
-- Обновление: остановить задачи Server/Worker → Server (миграция схемы) → Worker. Перезапуск из трея — «Перезапустить Server» / «Перезапустить Worker».
+- Обновление: остановить Server и Worker через «Отключить бота», затем запустить Server (миграция схемы) и Worker.
 
 ## BIM-контракт
 

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Forms;
 using TelegramBot.Core.Helpers;
 using WinFormsApp = System.Windows.Forms.Application;
@@ -39,7 +40,7 @@ public sealed class ServerTrayHostedService(
                 WinFormsApp.EnableVisualStyles();
                 WinFormsApp.SetCompatibleTextRenderingDefault(false);
                 _context = new ServerTrayApplicationContext(
-                    monitor, healthCheck, logDirectory, lifetime.ApplicationStopping, logger);
+                    monitor, healthCheck, logDirectory, lifetime, logger);
                 ready.TrySetResult();
                 WinFormsApp.Run(_context);
             }
@@ -70,11 +71,12 @@ internal sealed class ServerTrayApplicationContext : ApplicationContext
 {
     private const string ServerTaskName = "TelegramBotServer";
     private const string WorkerTaskName = "TelegramBotWorker";
-    private const string WorkerProcessName = "TelegramBot.Worker";
+    private const string WorkerStopped = "WorkerStopped";
 
     private readonly ServerHealthMonitor _monitor;
     private readonly ServerHealthCheckService _healthCheck;
     private readonly string _logDirectory;
+    private readonly IHostApplicationLifetime _lifetime;
     private readonly CancellationToken _stoppingToken;
     private readonly ILogger _logger;
     private readonly Control _syncControl = new();
@@ -82,6 +84,8 @@ internal sealed class ServerTrayApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _serverItem = new() { Enabled = false };
     private readonly ToolStripMenuItem _databaseItem = new();
     private readonly ToolStripMenuItem _telegramItem = new();
+    private readonly ToolStripMenuItem _restartBotItem = new("Перезапустить бота");
+    private readonly ToolStripMenuItem _stopBotItem = new("Отключить бота");
     private readonly Icon _startingIcon = TrayStatusIcons.Create(Color.FromArgb(158, 158, 158));
     private readonly Icon _healthyIcon = TrayStatusIcons.Create(Color.FromArgb(46, 160, 67));
     private readonly Icon _degradedIcon = TrayStatusIcons.Create(Color.FromArgb(227, 160, 8));
@@ -92,13 +96,14 @@ internal sealed class ServerTrayApplicationContext : ApplicationContext
         ServerHealthMonitor monitor,
         ServerHealthCheckService healthCheck,
         string logDirectory,
-        CancellationToken stoppingToken,
+        IHostApplicationLifetime lifetime,
         ILogger logger)
     {
         _monitor = monitor;
         _healthCheck = healthCheck;
         _logDirectory = logDirectory;
-        _stoppingToken = stoppingToken;
+        _lifetime = lifetime;
+        _stoppingToken = lifetime.ApplicationStopping;
         _logger = logger;
         _ = _syncControl.Handle;
 
@@ -109,10 +114,8 @@ internal sealed class ServerTrayApplicationContext : ApplicationContext
         refreshItem.Click += (_, _) => OnRefreshClicked();
         var logsItem = new ToolStripMenuItem("Открыть логи");
         logsItem.Click += (_, _) => OpenLogs();
-        var restartServerItem = new ToolStripMenuItem("Перезапустить Server");
-        restartServerItem.Click += (_, _) => RestartServer();
-        var restartWorkerItem = new ToolStripMenuItem("Перезапустить Worker");
-        restartWorkerItem.Click += (_, _) => RestartWorker();
+        _restartBotItem.Click += (_, _) => _ = ControlBotAsync(restart: true);
+        _stopBotItem.Click += (_, _) => _ = ControlBotAsync(restart: false);
         menu.Items.Add(_serverItem);
         menu.Items.Add(_databaseItem);
         menu.Items.Add(_telegramItem);
@@ -120,8 +123,8 @@ internal sealed class ServerTrayApplicationContext : ApplicationContext
         menu.Items.Add(refreshItem);
         menu.Items.Add(logsItem);
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(restartServerItem);
-        menu.Items.Add(restartWorkerItem);
+        menu.Items.Add(_restartBotItem);
+        menu.Items.Add(_stopBotItem);
 
         _notifyIcon = new NotifyIcon
         {
@@ -250,109 +253,130 @@ internal sealed class ServerTrayApplicationContext : ApplicationContext
         }
     }
 
-    private void RestartServer()
+    private async Task ControlBotAsync(bool restart)
     {
+        var action = restart ? "Перезапустить" : "Отключить";
+        _restartBotItem.Enabled = false;
+        _stopBotItem.Enabled = false;
         try
         {
-            // /end завершит этот процесс, поэтому /run выполняет отдельный cmd:
-            // он не входит в задачу и переживает остановку её процесса.
-            // && — если /end отказал, старый экземпляр жив и /run всё равно не запустит новый.
-            _ = Process.Start(new ProcessStartInfo
+            var confirm = MessageBox.Show(
+                $"{action} Server и Worker?\n\nАктивные задания Worker могут быть прерваны.",
+                "TelegramBot",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning);
+            if (confirm != DialogResult.Yes || _stoppingToken.IsCancellationRequested)
             {
-                FileName = "cmd.exe",
-                Arguments = $"/c schtasks /end /tn \"{ServerTaskName}\" && ping -n 3 127.0.0.1 >nul && schtasks /run /tn \"{ServerTaskName}\"",
-                CreateNoWindow = true,
-                UseShellExecute = false
-            });
-            // Иконку прячем только после успешного старта cmd: иначе при ошибке трей исчезнет навсегда.
-            _notifyIcon.Visible = false;
-            _logger.LogInformation("Tray restart requested: task={Task}", ServerTaskName);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Tray restart fail: task={Task}", ServerTaskName);
-        }
-    }
-
-    private void RestartWorker()
-    {
-        // /end завершает процесс жёстко: Worker не успевает погасить Revit/AutoCAD и освободить lease.
-        // Новый Worker сам возвращает такие команды в очередь (ReleaseDeadProcessLeasesAsync —
-        // каждый cleanup-тик, первый сразу при старте): Lease им не мешает — отпускается по мёртвому ProcessId.
-        var confirm = MessageBox.Show(
-            "Перезапустить Worker?\n\nАктивные задания будут прерваны и вернутся в очередь автоматически.",
-            "TelegramBot",
-            MessageBoxButtons.YesNo,
-            MessageBoxIcon.Warning);
-        if (confirm != DialogResult.Yes)
-        {
-            return;
-        }
-
-        var oldPid = WorkerProcessId();
-        // Результат /end нарочно не проверяется: ошибка «задача не запущена» перезапуску не мешает.
-        RunScheduledTaskCommand($"/end /tn \"{WorkerTaskName}\"");
-        RunScheduledTaskCommand($"/run /tn \"{WorkerTaskName}\"");
-
-        // Код возврата не доказывает перезапуск: /run для уже работающей задачи тоже возвращает 0.
-        var newPid = WaitForNewWorkerPid(oldPid);
-        if (newPid is not null)
-        {
-            _logger.LogInformation(
-                "Tray restart: task={Task}, oldPid={OldPid}, pid={ProcessId}", WorkerTaskName, oldPid, newPid);
-            _notifyIcon.ShowBalloonTip(
-                3000, "TelegramBot", $"Worker перезапущен (PID {newPid}).", ToolTipIcon.Info);
-            return;
-        }
-
-        _logger.LogWarning("Tray restart unconfirmed: task={Task}, oldPid={OldPid}", WorkerTaskName, oldPid);
-        _notifyIcon.ShowBalloonTip(
-            5000,
-            "TelegramBot",
-            "Worker не перезапустился: новый процесс не появился. Подробности — в логах.",
-            ToolTipIcon.Warning);
-    }
-
-    private static int? WorkerProcessId()
-    {
-        using var worker = Process.GetProcessesByName(WorkerProcessName).FirstOrDefault();
-        return worker?.Id;
-    }
-
-    private static int? WaitForNewWorkerPid(int? oldPid)
-    {
-        for (var attempt = 0; attempt < 15; attempt++)
-        {
-            var pid = WorkerProcessId();
-            if (pid is not null && pid != oldPid)
-            {
-                return pid;
+                return;
             }
 
-            Thread.Sleep(300);
-        }
-
-        return null;
-    }
-
-    private void RunScheduledTaskCommand(string arguments)
-    {
-        try
-        {
-            using var process = Process.Start(new ProcessStartInfo
+            using var taskControl = StartTaskControl(restart);
+            var result = await taskControl.StandardOutput.ReadLineAsync(_stoppingToken);
+            if (result != WorkerStopped)
             {
-                FileName = "schtasks.exe",
-                Arguments = arguments,
-                CreateNoWindow = true,
-                UseShellExecute = false
-            });
-            // Ждём завершения: /run не должен стартовать раньше, чем /end отпустит задачу.
-            process?.WaitForExit(TimeSpan.FromSeconds(10));
+                throw new InvalidOperationException(result ?? "Task Scheduler returned no result.");
+            }
+
+            _logger.LogInformation("Tray shutdown requested for Server and Worker: restart={Restart}", restart);
+            _notifyIcon.Visible = false;
+            _lifetime.StopApplication();
+        }
+        catch (OperationCanceledException) when (_stoppingToken.IsCancellationRequested)
+        {
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "schtasks fail: args={Args}", arguments);
+            _logger.LogWarning(ex, "Tray action failed for Server and Worker: restart={Restart}", restart);
+            if (!_stoppingToken.IsCancellationRequested)
+            {
+                _notifyIcon.ShowBalloonTip(5000, "TelegramBot",
+                    $"Не удалось {action.ToLowerInvariant()} Server и Worker. Подробности в логах.", ToolTipIcon.Warning);
+            }
         }
+        finally
+        {
+            if (!_stoppingToken.IsCancellationRequested)
+            {
+                _restartBotItem.Enabled = true;
+                _stopBotItem.Enabled = true;
+            }
+        }
+    }
+
+    private static Process StartTaskControl(bool restart)
+    {
+        // PowerShell подтверждает остановку Worker через stdout и переживает завершение Server.
+        var script = $$"""
+            $ErrorActionPreference = 'Stop'
+            [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+            $restart = {{(restart ? "$true" : "$false")}}
+            $serverName = '{{ServerTaskName}}'
+            $workerName = '{{WorkerTaskName}}'
+            $root = '\'
+
+            function Wait-TaskState($name, $states) {
+                for ($attempt = 0; $attempt -lt 40; $attempt++) {
+                    $state = (Get-ScheduledTask -TaskPath $root -TaskName $name).State
+                    if ($state -in $states) { return }
+                    Start-Sleep -Milliseconds 250
+                }
+                throw "Task $name did not reach state $states."
+            }
+
+            try {
+                $worker = Get-ScheduledTask -TaskPath $root -TaskName $workerName
+                if ($restart) {
+                    $server = Get-ScheduledTask -TaskPath $root -TaskName $serverName
+                    if ($server.State -eq 'Disabled' -or $worker.State -eq 'Disabled') {
+                        throw 'TelegramBotServer or TelegramBotWorker is disabled in Task Scheduler.'
+                    }
+                    $serverProcess = Get-Process -Id {{Environment.ProcessId}}
+                    $null = $serverProcess.Handle
+                }
+
+                if ($worker.State -in 'Running', 'Queued') {
+                    Stop-ScheduledTask -InputObject $worker | Out-Null
+                }
+                Wait-TaskState $workerName @('Ready', 'Disabled')
+            } catch {
+                [Console]::WriteLine($_.Exception.Message)
+                exit 1
+            }
+
+            [Console]::WriteLine('{{WorkerStopped}}')
+            [Console]::Out.Flush()
+            if (-not $restart) { return }
+
+            try {
+                if (-not $serverProcess.WaitForExit(60000)) {
+                    throw 'TelegramBotServer did not exit within 60 seconds.'
+                }
+                Wait-TaskState $serverName 'Ready'
+                Start-ScheduledTask -TaskPath $root -TaskName $serverName | Out-Null
+                Start-ScheduledTask -TaskPath $root -TaskName $workerName | Out-Null
+                Wait-TaskState $serverName 'Running'
+                Wait-TaskState $workerName 'Running'
+            } catch {
+                Add-Type -AssemblyName System.Windows.Forms
+                $null = [System.Windows.Forms.MessageBox]::Show(
+                    "Не удалось перезапустить Server и Worker.$([Environment]::NewLine)$($_.Exception.Message)",
+                    'TelegramBot')
+                exit 1
+            }
+            """;
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            StandardOutputEncoding = Encoding.UTF8
+        };
+        startInfo.ArgumentList.Add("-NoProfile");
+        startInfo.ArgumentList.Add("-NonInteractive");
+        startInfo.ArgumentList.Add("-EncodedCommand");
+        startInfo.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(script)));
+        return Process.Start(startInfo) ?? throw new InvalidOperationException("Could not start Task Scheduler control.");
     }
 
     private static string FormatLine(string label, ProbeStatus status, string upWord, string downWord)
