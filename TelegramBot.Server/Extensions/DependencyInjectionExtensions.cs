@@ -61,6 +61,7 @@ public static class DependencyInjectionExtensions
         _ = services.AddSingleton<CallbackDispatcher>();
 
         _ = services.AddSingleton<CommandAppService>();
+        _ = services.AddSingleton<CommandSubmissionService>();
         _ = services.AddSingleton<RateLimiter>();
         _ = services.AddSingleton<SlashCommandService>();
         _ = services.AddSingleton<SessionsListRenderer>();

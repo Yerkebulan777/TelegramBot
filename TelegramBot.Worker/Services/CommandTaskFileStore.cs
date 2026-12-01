@@ -37,6 +37,11 @@ public sealed class CommandTaskFileStore(
     public bool Create(PendingCommand command)
     {
         var (resultFilePath, taskFilePath) = GetPaths(command.CommandId, command.FilePath ?? string.Empty);
+        if (File.Exists(resultFilePath))
+        {
+            File.Move(resultFilePath, resultFilePath + ".previous", overwrite: true);
+            logger.LogWarning("Previous result retained before new attempt: id={CommandId}", command.CommandId);
+        }
 
         try
         {
@@ -103,17 +108,21 @@ public sealed class CommandTaskFileStore(
         }
     }
 
-    public void Cleanup(int commandId, string filePath)
+    public void Cleanup(int commandId, string filePath, bool usesMergeDwg)
     {
         try
         {
-            var (resultFilePath, taskFilePath) = GetPaths(commandId, filePath);
-            var (scriptPath, statusPath) = GetMergeDwgPaths(commandId, filePath);
-            var deletedCount = 0;
-            deletedCount += TryDelete(taskFilePath);
-            deletedCount += TryDelete(resultFilePath);
-            deletedCount += TryDelete(scriptPath);
-            deletedCount += TryDelete(statusPath);
+            string requestPath;
+            string responsePath;
+            if (usesMergeDwg)
+            {
+                (requestPath, responsePath) = GetMergeDwgPaths(commandId, filePath);
+            }
+            else
+            {
+                (responsePath, requestPath) = GetPaths(commandId, filePath);
+            }
+            var deletedCount = TryDelete(requestPath) + TryDelete(responsePath);
 
             logger.LogDebug("Temp cleanup: cmdId={CommandId}, deleted={DeletedCount}", commandId, deletedCount);
         }

@@ -85,6 +85,7 @@ public static class Program
                     _=services.AddSingleton<ProcessLaunchGate>();
                     _=services.AddSingleton<OutputCollector>();
                     _=services.AddSingleton<ResultAnalyzer>();
+                    _=services.AddSingleton<CommandHandoff>();
                     _=services.AddSingleton<RevitTemporaryDirectoryCleaner>();
                     _=services.AddSingleton<ProcessRunner>();
                     _=services.AddSingleton<CommandOrchestrator>();

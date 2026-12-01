@@ -118,6 +118,7 @@ internal static partial class SqlQueries
                 SET ProcessId = @ProcessId
                 WHERE CommandId = @CommandId
                   AND Status = 'processing'
+                  AND Lease = @ClaimedLease
                 RETURNING SessionId
             ),
             session_marked AS (
@@ -137,7 +138,7 @@ internal static partial class SqlQueries
                 ON CONFLICT DO NOTHING
                 RETURNING OutboxId
             )
-            SELECT COUNT(*)::int FROM notified;";
+            SELECT EXISTS (SELECT 1 FROM command_updated);";
 
         internal static readonly string ClaimAndReturn = $@"
             WITH candidates AS (
@@ -181,6 +182,7 @@ internal static partial class SqlQueries
             UPDATE Commands c
             SET Status = 'processing',
                 Lease = @LeaseExpiry,
+                ProcessId = NULL,
                 StartedAt = NOW()
             FROM selected
             WHERE c.CommandId = selected.CommandId
@@ -195,6 +197,7 @@ internal static partial class SqlQueries
             UPDATE Commands
             SET Status = 'pending',
                 Lease = NULL,
+                ProcessId = NULL,
                 StartedAt = NULL,
                 RetryCount = CASE WHEN @IncrementRetry THEN COALESCE(RetryCount, 0) + 1 ELSE RetryCount END,
                 NextRetryAt = @NextRetryAt,
@@ -202,6 +205,8 @@ internal static partial class SqlQueries
             WHERE CommandId = @CommandId
               AND Status = 'processing'
               AND Lease = @ClaimedLease
+              AND (@ExpectedProcessId IS NULL OR ProcessId = @ExpectedProcessId)
+              AND (@MaxRetries IS NULL OR RetryCount < @MaxRetries)
             RETURNING RetryCount;";
 
         internal const string TryAdvisoryLock = "SELECT pg_try_advisory_lock(@LockId);";
@@ -220,6 +225,7 @@ internal static partial class SqlQueries
                 END,
                 RetryCount = RetryCount + 1,
                 Lease = NULL,
+                ProcessId = NULL,
                 StartedAt = NULL,
                 CompletedAt = CASE WHEN RetryCount + 1 >= @MaxRetries THEN NOW() ELSE CompletedAt END,
                 ErrorMessage = 'Lease expired: worker crash or timeout'
@@ -237,7 +243,7 @@ internal static partial class SqlQueries
         // Worker в каждом cleanup-тике отпускает lease команд, чей BIM-процесс уже мёртв (жёсткий /end
         // или crash), не дожидаясь истечения 185-минутной аварийной аренды.
         internal const string GetProcessingLeases = @"
-            SELECT CommandId, Lease, ProcessId, RetryCount
+            SELECT CommandId, Lease, ProcessId
             FROM Commands
             WHERE Status = 'processing'
               AND ProcessId IS NOT NULL;";

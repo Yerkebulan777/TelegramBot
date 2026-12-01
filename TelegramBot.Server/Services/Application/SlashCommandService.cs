@@ -15,7 +15,7 @@ using TelegramBot.Server.Services.Infrastructure.Telegram;
 namespace TelegramBot.Server.Services.Application;
 
 public sealed class SlashCommandService(
-    SessionDataService sessionDataService,
+    CommandSubmissionService commandSubmissionService,
     MessageTrackingService messageTrackingService,
     TelegramOutputService outputService,
     KeyboardBuilder keyboardBuilder,
@@ -187,51 +187,39 @@ public sealed class SlashCommandService(
 
         try
         {
-            var filesToProcess = await FileExistence.ExistingPathsAsync(
-                selectedFiles, TimeSpan.FromSeconds(3), cancellationToken);
-            if (filesToProcess.Count == 0)
+            var queued = await commandSubmissionService.SubmitSelectionAsync(
+                userId, username, submission, session.RootPath, projectName, cancellationToken);
+            if (queued is null)
             {
                 logger.LogWarning("Job blocked: {Username} ({UserId}), reason=no_files_found", username, userId);
                 await RejectAndWarnAsync(userId, session, $"⚠️ Выбранные файлы проекта «{projectName}» не найдены на диске.", cancellationToken);
                 return;
             }
 
-            var priorities = submission.Commands.Select(CommandTraits.GetPriority);
-
-            var correlationId = Guid.NewGuid().ToString("N");
-            var created = await sessionDataService.CreateSessionWithCommandsAsync(
-                submission.Commands, filesToProcess, userId, username, filesToProcess.Count, session.RootPath, projectName, priorities, correlationId,
-                maxFilesPerUserPerDay: _rateLimitOptions.MaxFilesPerUserPerDay);
+            var created = queued.Session;
             if (created.Status == SessionCreateStatus.DailyLimitExceeded)
             {
                 logger.LogWarning(
                     "Job blocked: {Username} ({UserId}), reason=daily_limit, queued={Queued}, requested={Requested}, limit={Limit}",
-                    username, userId, created.DailyLimitQueuedToday, filesToProcess.Count, _rateLimitOptions.MaxFilesPerUserPerDay);
+                    username, userId, created.DailyLimitQueuedToday, queued.RequestedFileCount, _rateLimitOptions.MaxFilesPerUserPerDay);
                 await RejectAndWarnAsync(
                     userId, session, FormatDailyLimitMessage(created.DailyLimitQueuedToday), cancellationToken);
                 return;
             }
             if (created.Status != SessionCreateStatus.Created || created.SessionId is null)
             {
-                // Каждая пара (команда, файл) пойман уникальным индексом idx_commands_active_unique — все пары дубли
                 logger.LogWarning("Job blocked: {Username} ({UserId}), reason=all_dup_cmds", username, userId);
                 await CancelSelectionAsync(userId, session, cancellationToken, JobMessageFormatter.BuildConflictsMessage(created.SkippedPairs));
                 return;
             }
 
             var sessionId = created.SessionId.Value;
-            var queuedFileCount = created.QueuedFileCount;
             var skippedPairs = created.SkippedPairs;
-
-            var skipped = skippedPairs.Select(p => (p.Command, p.FilePath)).ToHashSet();
-            var queuedFiles = filesToProcess
-                .Where(file => submission.Commands.Any(command => !skipped.Contains((command, file))))
-                .ToArray();
-            var queuedMessage = JobMessageFormatter.BuildJobQueuedMessage(commandNames, projectName, sectionNames, queuedFiles, skippedPairs);
+            var queuedMessage = JobMessageFormatter.BuildJobQueuedMessage(commandNames, projectName, sectionNames, queued.QueuedFiles, skippedPairs);
 
             logger.LogInformation(
                 "Job queued: session={SessionId}, corr={CorrelationId}, user={Username} ({UserId}), cmds={CommandCount}, files={FileCount}, skipped={SkippedCount}",
-                sessionId, correlationId, username, userId, submission.Commands.Count, queuedFileCount, skippedPairs.Count);
+                sessionId, queued.CorrelationId, username, userId, submission.Commands.Count, created.QueuedFileCount, skippedPairs.Count);
 
             session.SessionId = sessionId;
             await outputService.ClearChatHistoryAsync(userId, session, cancellationToken);

@@ -33,7 +33,7 @@ public sealed class CommandPreparer(
     /// Если подготовка не удалась — возвращает причину. Запись терминального статуса остаётся
     /// обязанностью ProcessRunner, чтобы она была атомарна с session-completed уведомлением.
     /// </summary>
-    public Task<CommandPreparationResult> PrepareAsync(PendingCommand cmd, CancellationToken ct)
+    public Task<CommandPreparationResult> PrepareAsync(PendingCommand cmd, bool usesMergeDwg, CancellationToken ct)
     {
         if (!_workerOptions.Commands.TryGetValue(cmd.CommandText, out var commandCfg))
         {
@@ -49,7 +49,7 @@ public sealed class CommandPreparer(
             return Task.FromResult(CommandPreparationResult.Failed($"File validation failed for path: {cmd.FilePath}"));
         }
 
-        if (cmd.CommandText is CommandCodes.MergeDwg)
+        if (usesMergeDwg)
         {
             return Task.FromResult(mergeDwgPreparer.Prepare(cmd, commandCfg));
         }
@@ -226,19 +226,23 @@ public sealed class CommandPreparer(
     }
 
     /// <summary>Создаёт ProcessStartInfo из конфигурации команды.</summary>
-    public ProcessStartInfo CreateProcessStartInfo(PendingCommand cmd, CommandConfig cfg)
+    public ProcessStartInfo CreateProcessStartInfo(PendingCommand cmd, CommandConfig cfg, bool usesMergeDwg)
     {
-        var (resultFilePath, taskFilePath) = taskFileStore.GetPaths(cmd.CommandId, cmd.FilePath ?? string.Empty);
-
+        var (resultFilePath, taskFilePath) = usesMergeDwg
+            ? default
+            : taskFileStore.GetPaths(cmd.CommandId, cmd.FilePath ?? string.Empty);
         var isRevitCommand = CommandTraits.RequiresRevit(cmd.CommandText);
-        var args = isRevitCommand
-            ? RevitRussianLanguageArguments
-            : cfg.ArgumentsTemplate
+        var args = (isRevitCommand, usesMergeDwg) switch
+        {
+            (true, _) => RevitRussianLanguageArguments,
+            (_, true) => cfg.ArgumentsTemplate,
+            _ => cfg.ArgumentsTemplate
                 .Replace("{CommandText}", cmd.CommandText)
                 .Replace("{FilePath}", cmd.FilePath)
                 .Replace("{CommandId}", cmd.CommandId.ToString())
                 .Replace("{TaskFilePath}", taskFilePath)
-                .Replace("{ResultFilePath}", resultFilePath);
+                .Replace("{ResultFilePath}", resultFilePath),
+        };
 
         var workingDir = cfg.WorkingDirectory switch
         {
@@ -264,7 +268,7 @@ public sealed class CommandPreparer(
 
         if (isRevitCommand)
         {
-            startInfo.Environment[WorkerOptions.RevitTaskFileEnvironmentVariable] = Path.GetFullPath(taskFilePath);
+            startInfo.Environment[WorkerOptions.RevitTaskFileEnvironmentVariable] = Path.GetFullPath(taskFilePath!);
         }
 
         return startInfo;

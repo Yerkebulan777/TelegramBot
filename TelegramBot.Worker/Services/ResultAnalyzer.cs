@@ -10,7 +10,7 @@ using TelegramBot.Worker.Schemas;
 namespace TelegramBot.Worker.Services;
 
 /// <summary>
-/// Анализирует результат выполнения команды: ResultFile от плагина или exit code.
+/// Анализирует ResultFile, status JSON от AutoBIMFusion или exit code процесса.
 /// </summary>
 public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<ResultAnalyzer> logger)
 {
@@ -19,7 +19,7 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
     /// <summary>
     /// Пробует прочитать result-файл и возвращает статус.
     /// </summary>
-    public async Task<(ResultFileReadStatus Status, ResultFile? Result, string? ErrorMessage)> TryReadResultFileAsync(
+    private async Task<(ResultFileReadStatus Status, ResultFile? Result, string? ErrorMessage)> TryReadResultFileAsync(
         int commandId,
         string filePath,
         CancellationToken ct)
@@ -92,27 +92,32 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
     }
 
     /// <summary>
-    /// Определяет финальный статус команды на основе result-файла или exit code.
+    /// Читает результат плагина. При восстановлении без процесса только валидный ответ закрывает команду.
     /// </summary>
-    public async Task<CommandResult> DetermineResultAsync(
+    internal async Task<(CommandResult? Result, string? TemporaryDirectoryPath)> ReadAsync(
+        PendingCommand cmd, bool usesMergeDwg, Process? process, Stopwatch sw, CancellationToken ct)
+    {
+        if (usesMergeDwg)
+        {
+            return (await AnalyzeMergeDwgStatusAsync(cmd, process?.ExitCode, sw, ct), null);
+        }
+
+        var (status, result, error) = await TryReadResultFileAsync(cmd.CommandId, cmd.FilePath ?? string.Empty, ct);
+        if (status == ResultFileReadStatus.Valid && result is not null)
+        {
+            return (DeterminePluginResult(cmd, result, sw), result.TemporaryDirectoryPath);
+        }
+
+        return process is null ? default : (DetermineExitResult(cmd, status, error, process, sw), null);
+    }
+
+    private CommandResult DetermineExitResult(
         PendingCommand cmd,
         ResultFileReadStatus resultReadStatus,
-        ResultFile? result,
         string? resultReadError,
         Process process,
-        Stopwatch sw,
-        CancellationToken ct)
+        Stopwatch sw)
     {
-        if (cmd.CommandText is CommandCodes.MergeDwg)
-        {
-            return await AnalyzeMergeDwgStatusAsync(cmd, process, sw, ct);
-        }
-
-        if (resultReadStatus == ResultFileReadStatus.Valid && result != null)
-        {
-            return DeterminePluginResult(cmd, result, sw);
-        }
-
         if (resultReadStatus == ResultFileReadStatus.Invalid)
         {
             return CommandResult.Failure(
@@ -158,8 +163,8 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
     /// MERGEDWG отвечает status JSON, а не ResultFile: exit code 0 без ответа успехом не считается.
     /// Sharing violation ретраится как ResultFile; битый JSON — permanent fail.
     /// </summary>
-    private async Task<CommandResult> AnalyzeMergeDwgStatusAsync(
-        PendingCommand cmd, Process process, Stopwatch sw, CancellationToken ct)
+    private async Task<CommandResult?> AnalyzeMergeDwgStatusAsync(
+        PendingCommand cmd, int? exitCode, Stopwatch sw, CancellationToken ct)
     {
         var (_, statusPath) = taskFileStore.GetMergeDwgPaths(cmd.CommandId, cmd.FilePath ?? string.Empty);
         var read = await MergeDwgBatchProtocol.ReadStatusAsync(statusPath, ct);
@@ -167,13 +172,18 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
 
         if (status is null)
         {
+            if (exitCode is null)
+            {
+                return null;
+            }
+
             logger.LogWarning(
                 "MERGEDWG no status: id={Id}, corr={CorrelationId}, exit={ExitCode}, path={StatusPath}, err={Error}, ms={ElapsedMs}",
-                cmd.CommandId, cmd.CorrelationId, process.ExitCode, statusPath, read.ErrorMessage, sw.ElapsedMilliseconds);
+                cmd.CommandId, cmd.CorrelationId, exitCode, statusPath, read.ErrorMessage, sw.ElapsedMilliseconds);
 
             return CommandResult.Failure(
-                $"{read.ErrorMessage} (AutoCAD exit code {ExitCodeFormatter.Format(process.ExitCode)})",
-                process.ExitCode,
+                $"{read.ErrorMessage} (AutoCAD exit code {ExitCodeFormatter.Format(exitCode)})",
+                exitCode,
                 failureDisposition: read.Kind == MergeDwgBatchProtocol.StatusReadKind.InvalidJson
                     ? CommandResult.FailureDisposition.PermanentPlugin
                     : CommandResult.FailureDisposition.Classify);
@@ -197,7 +207,7 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
 
         return CommandResult.Failure(
             failureMessage,
-            process.ExitCode,
+            exitCode,
             failureDisposition: CommandResult.FailureDisposition.PermanentPlugin);
     }
 
@@ -217,7 +227,7 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
     }
 
     /// <summary>Исход валидного ResultFile без процесса — recovery после сбоя записи БД.</summary>
-    public CommandResult DeterminePluginResult(PendingCommand cmd, ResultFile result, Stopwatch sw)
+    private CommandResult DeterminePluginResult(PendingCommand cmd, ResultFile result, Stopwatch sw)
     {
         if (result.Status == ResultStatus.Done)
         {
@@ -297,7 +307,7 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
         }
     }
 
-    public enum ResultFileReadStatus
+    private enum ResultFileReadStatus
     {
         NotFound,
         Valid,

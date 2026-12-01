@@ -1,6 +1,4 @@
-using Microsoft.Extensions.Options;
 using Telegram.Bot.Types.ReplyMarkups;
-using TelegramBot.Core.Config;
 using TelegramBot.Core.Constants;
 using TelegramBot.Core.Models;
 using TelegramBot.Data;
@@ -15,7 +13,7 @@ public sealed class SessionManagementHandler(
     KeyboardBuilder keyboardBuilder,
     TelegramOutputService outputService,
     SessionsListRenderer sessionsListRenderer,
-    IOptions<RateLimitOptions> rateLimitOptions,
+    CommandSubmissionService commandSubmissionService,
     ILogger<SessionManagementHandler> logger) : CallbackHandlerBase(logger)
 {
     public override HashSet<string> SupportedPrefixes { get; } =
@@ -369,21 +367,8 @@ public sealed class SessionManagementHandler(
 
         try
         {
-            var sources = await commandDataService.GetCommandRerunSnapshotsAsync(ids, sessionId, context.UserId);
-            if (sources.Count != ids.Length || sources.Any(source => source.CommandText != filter))
-            {
-                await outputService.AnswerCallbackAsync(context, "⚠️ Команда уже активна или недоступна");
-                return;
-            }
-
-            var first = sources[0];
-            if (sources.Any(s => s.RootPath != first.RootPath || s.Priority != first.Priority))
-            {
-                await outputService.AnswerCallbackAsync(context, "⚠️ Выбранные команды имеют разные настройки запуска");
-                return;
-            }
-
-            await QueueRerunAsync(context, sources);
+            var result = await commandSubmissionService.SubmitRerunAsync(context.UserId, context.Username, ids, (sessionId, filter));
+            await ShowRerunResultAsync(context, result);
         }
         catch (Exception ex)
         {
@@ -404,16 +389,8 @@ public sealed class SessionManagementHandler(
 
         try
         {
-            var sources = await commandDataService.GetCommandRerunSnapshotsAsync([commandId], null, context.UserId);
-            if (sources.Count == 0)
-            {
-                await outputService.AnswerCallbackAsync(
-                    context,
-                    "⚠️ Команда уже активна или недоступна");
-                return;
-            }
-
-            await QueueRerunAsync(context, sources);
+            var result = await commandSubmissionService.SubmitRerunAsync(context.UserId, context.Username, [commandId]);
+            await ShowRerunResultAsync(context, result);
         }
         catch (Exception ex)
         {
@@ -422,16 +399,17 @@ public sealed class SessionManagementHandler(
         }
     }
 
-    private async Task QueueRerunAsync(CallbackContext context, List<CommandRerunSnapshot> sources)
+    private async Task ShowRerunResultAsync(CallbackContext context, CommandSubmissionService.RerunResult result)
     {
-        var first = sources[0];
-        var correlationId = Guid.NewGuid().ToString("N");
-        var created = await sessionDataService.CreateSessionWithCommandsAsync(
-            [first.CommandText], sources.Select(s => s.FilePath), context.UserId, context.Username,
-            filesAmount: sources.Count, rootPath: first.RootPath, projectName: first.ProjectName,
-            commandPriorities: [first.Priority], correlationId: correlationId,
-            maxFilesPerUserPerDay: rateLimitOptions.Value.MaxFilesPerUserPerDay);
+        if (result is not CommandSubmissionService.RerunResult.Attempted attempt)
+        {
+            await outputService.AnswerCallbackAsync(context, result is CommandSubmissionService.RerunResult.MixedSettings
+                ? "⚠️ Выбранные команды имеют разные настройки запуска"
+                : "⚠️ Команда уже активна или недоступна");
+            return;
+        }
 
+        var created = attempt.Session;
         if (created.Status == SessionCreateStatus.DailyLimitExceeded)
         {
             await outputService.AnswerCallbackAsync(context, "⚠️ Дневной лимит файлов");
@@ -440,13 +418,13 @@ public sealed class SessionManagementHandler(
         if (created.Status != SessionCreateStatus.Created || created.SessionId is null)
         {
             Logger.LogInformation("Rerun skipped: source={SourceCommandId}, activeConflicts={ConflictCount}",
-                first.SourceCommandId, created.SkippedPairs.Count);
+                attempt.SourceCommandId, created.SkippedPairs.Count);
             await outputService.AnswerCallbackAsync(context, "⏳ Уже поставлено или выполняется");
             return;
         }
 
         Logger.LogInformation("Rerun queued: source={SourceCommandId}, session={SessionId}, corr={CorrelationId}",
-            first.SourceCommandId, created.SessionId.Value, correlationId);
+            attempt.SourceCommandId, created.SessionId.Value, attempt.CorrelationId);
         context.Session.RerunSelection = null;
         context.Session.RerunCommandIds.Clear();
         await outputService.AnswerCallbackAsync(context, created.SkippedPairs.Count > 0

@@ -217,7 +217,7 @@ public sealed class CommandExecutionService(
             // TrackedCommandIds (не ActiveProcesses): claim → Process.Start занимает до минуты
             // (подготовка + launch gate), и в этом окне команда обязана быть исключена из проверки.
             var trackedIds = processRunner.TrackedCommandIds.ToHashSet();
-            foreach (var (commandId, lease, pid, retryCount) in processing)
+            foreach (var (commandId, lease, pid) in processing)
             {
                 ct.ThrowIfCancellationRequested();
                 if (trackedIds.Contains(commandId) || IsProcessAlive(pid))
@@ -225,21 +225,10 @@ public sealed class CommandExecutionService(
                     continue;
                 }
 
-                // Исчерпанные retry не поднимаем: мгновенный requeue без cap превратил бы
-                // цикл «Worker умирает mid-run → рестарт» в бесконечный claim-loop. Такие команды
-                // закрывает poison-guard ReleaseExpiredLeases (Failed по lease-таймауту).
-                if (retryCount >= _workerOptions.MaxRetries)
-                {
-                    logger.LogWarning(
-                        "Startup lease release skipped: retries exhausted: id={CommandId}, pid={ProcessId}, retry={RetryCount}/{MaxRetries}",
-                        commandId, pid, retryCount, _workerOptions.MaxRetries);
-                    continue;
-                }
-
                 try
                 {
-                    var newRetryCount = await commandDataService.ScheduleRetryAsync(
-                        commandId, lease, DateTime.UtcNow, $"Worker recovery: process {pid} no longer running");
+                    var newRetryCount = await commandDataService.RecoverDeadProcessLeaseAsync(
+                        commandId, lease, pid, _workerOptions.MaxRetries);
                     if (newRetryCount is not null)
                     {
                         logger.LogInformation(

@@ -33,12 +33,12 @@ Priority (меньше = раньше): PDF/DWG (1) → NWC (2) → IFC/RESAVE (
 
 `availableSlots = MaxConcurrentCommands - running`. Claim: `pending` с наступившим `NextRetryAt`, без partition в `processing`, `FOR UPDATE SKIP LOCKED` + partition advisory lock. Сортировка: Priority, CreatedAt, CommandId.
 
-Аварийная lease: `ProcessTimeoutMinutes + 5` (185 мин). Crash mid-export не снимает неистёкший lease. Штатный shutdown Worker после kill дерева возвращает claimed `processing` в `pending` (`NextRetryAt` ≈ now+15 с, `RetryCount` не растёт, тот же lease-fencing). Жёсткий рестарт (`/end`/crash) закрывается в каждом cleanup-тике (первый — сразу при старте): `processing`-команды с мёртвым `ProcessId` отпускаются через `ScheduleRetry` (`RetryCount` +1, `NextRetryAt` ≈ now; команды самого Worker — в `TrackedCommandIds`, от claim до закрытия — не проверяются; исчерпанные retry не поднимаются — их закрывает poison-guard lease-таймаута); живой процесс не трогается — его закроет lease-таймаут или ResultFile.
+Аварийная lease: `ProcessTimeoutMinutes + 5` (185 мин). PID записывается только для текущей lease и сбрасывается при claim, возврате в `pending` и истечении lease. Штатный shutdown Worker после kill дерева возвращает claimed `processing` в `pending` (`NextRetryAt` ≈ now+15 с, `RetryCount` не растёт). После жёсткого рестарта (`/end`/crash) cleanup проверяет PID при каждом тике, начиная со старта. Для мёртвого процесса PostgreSQL сверяет lease, PID и остаток retry в одном переходе (`RetryCount` +1, `NextRetryAt` ≈ now). Команды в `TrackedCommandIds` пропускаются. Живой процесс может завершить команду, а lease-таймаут закрывает зависшие команды и применяет poison-guard при исчерпании retry.
 
 ## 3. Подготовка и запуск
 
 `CommandPreparer`: конфиг, валидация FilePath по снимку RootPath, resolve Revit/Navisworks/AutoCAD.  
-`ProcessRunner`: TaskFile + XSD; Revit — `/language RUS` + `REVITBIMFUSION_TASK_FILE`. `MERGEDWG` — `.scr` + status JSON (чтение с FileShare и retry как ResultFile). Старт Revit и AutoCAD — через `ProcessLaunchGate` (`CommandTraits.GetLaunchGate`; ≥ 15 с между глобальными `Process.Start()` одного продукта, состояние — `ProcessLaunchState`). Прочие команды — сразу. Статус уже `processing` во время ожидания gate.
+`CommandHandoff` готовит запрос и читает ответ плагина. Revit получает путь к проверенному по XSD TaskFile через `REVITBIMFUSION_TASK_FILE` и запускается с `/language RUS`. `MERGEDWG` использует `.scr` и status JSON с FileShare и retry чтения. Старт Revit и AutoCAD — через `ProcessLaunchGate` (`CommandTraits.GetLaunchGate`; ≥ 15 с между глобальными `Process.Start()` одного продукта, состояние — `ProcessLaunchState`). Прочие команды — сразу. Статус уже `processing` во время ожидания gate.
 
 ## 4. Результат
 
@@ -57,7 +57,7 @@ Priority (меньше = раньше): PDF/DWG (1) → NWC (2) → IFC/RESAVE (
 | wrapper без ResultFile, exit 0 / ≠0 | `Done` / retry / permanent |
 | timeout | kill, `Failed` без retry |
 
-stdout/stderr: 64 KiB capture. После `WaitForExitAsync` sync `WaitForExit` ограничен 10 с (drain redirected pipes); таймаут → kill дерева. Valid ResultFile удаляется с TaskFile. После Revit — фоновый `RevitTemporaryDirectoryCleaner` (`RBF-{GUID}` под `%TEMP%`). При ошибке записи БД файлы сохраняются; Worker отпускает lease в `pending` (`NextRetryAt` ≈ now+15 с). Следующий claim, если ResultFile валиден, закрывает команду без нового Process.Start; иначе ResultFile → `.previous` и повторный запуск.
+stdout/stderr: 64 KiB capture. После `WaitForExitAsync` sync `WaitForExit` ограничен 10 с (drain redirected pipes); таймаут → kill дерева. После записи исхода Worker удаляет файлы запроса и ответа используемого протокола. После Revit каталог `RBF-{GUID}` под `%TEMP%` убирает `RevitTemporaryDirectoryCleaner`. При ошибке записи БД файлы запроса и ответа сохраняются, Worker отпускает lease в `pending` (`NextRetryAt` ≈ now+15 с). Следующий claim сначала проверяет сохранённый ResultFile или status JSON. Валидный ответ обрабатывается без нового `Process.Start`. При подготовке свежего запроса оставшийся ответ переносится в `.previous`.
 
 Финальный статус: до 4 попыток записи (паузы 2/4/8 с) в одной tx с session lock + outbox при последней команде. Исчерпание → `CommandPersistenceException` (не BIM-retry).
 

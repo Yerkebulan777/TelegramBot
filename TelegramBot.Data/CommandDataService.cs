@@ -33,10 +33,10 @@ public sealed class CommandDataService(
     }
 
     /// <summary>processing-команды с записанным ProcessId — Worker при старте проверяет, жив ли процесс.</summary>
-    public async Task<IReadOnlyList<(int CommandId, long Lease, int ProcessId, int RetryCount)>> GetProcessingLeasesAsync()
+    public async Task<IReadOnlyList<(int CommandId, long Lease, int ProcessId)>> GetProcessingLeasesAsync()
     {
         await using var conn = await CreateOpenConnectionAsync();
-        var result = await conn.QueryAsync<(int CommandId, long Lease, int ProcessId, int RetryCount)>(
+        var result = await conn.QueryAsync<(int CommandId, long Lease, int ProcessId)>(
             SqlQueries.Commands.GetProcessingLeases);
         return result.ToList().AsReadOnly();
     }
@@ -74,7 +74,7 @@ public sealed class CommandDataService(
     /// Atomically writes a terminal command outcome and, if it is the last active command in its
     /// session, puts exactly one completion notification into the outbox.
     /// </summary>
-    public async Task<bool> CompleteCommandAndNotifyAsync(
+    public async Task<(bool Written, bool Notified)> CompleteCommandAndNotifyAsync(
         PendingCommand command,
         string status,
         int? processId = null,
@@ -121,10 +121,10 @@ public sealed class CommandDataService(
 
                 if (affected == 0)
                 {
-                    Logger.LogWarning("Terminal command status not written: id={CommandId}, status={Status}, row removed or deleted",
+                    Logger.LogWarning("Terminal command status not written: id={CommandId}, status={Status}, lease mismatch or not processing",
                         command.CommandId, status);
                     await transaction.CommitAsync(timeout.Token);
-                    return false;
+                    return default;
                 }
 
                 var notified = await conn.ExecuteScalarAsync<int>(new CommandDefinition(
@@ -134,7 +134,7 @@ public sealed class CommandDataService(
                     cancellationToken: timeout.Token)) > 0;
 
                 await transaction.CommitAsync(timeout.Token);
-                return notified;
+                return (true, notified);
             }
             catch (Exception ex) when (attempt < maxAttempts &&
                 (ex is NpgsqlException { IsTransient: true } or TimeoutException or OperationCanceledException))
@@ -152,34 +152,39 @@ public sealed class CommandDataService(
         }
     }
 
-    /// <summary>Записывает PID запущенного процесса и один раз уведомляет Server о старте сессии.</summary>
-    public async Task<bool> MarkProcessStartedAndNotifyOnceAsync(
-        int commandId, int processId, CancellationToken cancellationToken = default)
+    /// <summary>Записывает PID текущей lease и ставит уведомление о старте сессии в outbox.</summary>
+    /// <returns>Принят ли PID. Null, если PostgreSQL не подтвердил результат записи.</returns>
+    public async Task<bool?> MarkProcessStartedAndNotifyOnceAsync(
+        int commandId, long claimedLease, int processId, CancellationToken cancellationToken = default)
     {
         try
         {
             await using var conn = await CreateOpenConnectionAsync(cancellationToken);
-            var notified = await conn.ExecuteScalarAsync<int>(new CommandDefinition(
+            return await conn.ExecuteScalarAsync<bool>(new CommandDefinition(
                 SqlQueries.Commands.MarkProcessStartedAndNotifyOnce,
                 new
                 {
                     CommandId = commandId,
+                    ClaimedLease = claimedLease,
                     ProcessId = processId,
                 },
                 cancellationToken: cancellationToken));
-
-            return notified > 0;
         }
         catch (Exception e)
         {
             Logger.LogWarning(e, "Failed to mark process started for command {CommandId}", commandId);
-            return false;
+            return null;
         }
     }
 
     /// <summary>Планирует повторную попытку, только если команда всё ещё processing с тем же lease.</summary>
     public Task<int?> ScheduleRetryAsync(int commandId, long claimedLease, DateTime nextRetryAt, string errorMessage) =>
         ReturnToPendingAsync(commandId, claimedLease, nextRetryAt, errorMessage, incrementRetry: true);
+
+    /// <summary>Возвращает прерванную попытку в очередь, если lease, PID и остаток retry ещё актуальны.</summary>
+    public Task<int?> RecoverDeadProcessLeaseAsync(int commandId, long claimedLease, int processId, int maxRetries) =>
+        ReturnToPendingAsync(commandId, claimedLease, DateTime.UtcNow, $"Worker recovery: process {processId} no longer running",
+            incrementRetry: true, expectedProcessId: processId, maxRetries: maxRetries);
 
     /// <summary>
     /// Возвращает claimed команду в pending без инкремента RetryCount (graceful shutdown Worker).
@@ -189,7 +194,8 @@ public sealed class CommandDataService(
         await ReturnToPendingAsync(commandId, claimedLease, nextRetryAt, errorMessage, incrementRetry: false) is not null;
 
     private async Task<int?> ReturnToPendingAsync(
-        int commandId, long claimedLease, DateTime nextRetryAt, string errorMessage, bool incrementRetry)
+        int commandId, long claimedLease, DateTime nextRetryAt, string errorMessage, bool incrementRetry,
+        int? expectedProcessId = null, int? maxRetries = null)
     {
         try
         {
@@ -203,6 +209,8 @@ public sealed class CommandDataService(
                     NextRetryAt = nextRetryAt,
                     ErrorMessage = errorMessage,
                     IncrementRetry = incrementRetry,
+                    ExpectedProcessId = expectedProcessId,
+                    MaxRetries = maxRetries,
                 });
         }
         catch (Exception ex)
