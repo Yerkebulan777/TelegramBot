@@ -71,7 +71,7 @@ internal sealed class ServerTrayApplicationContext : ApplicationContext
 {
     private const string ServerTaskName = "TelegramBotServer";
     private const string WorkerTaskName = "TelegramBotWorker";
-    private const string WorkerStopped = "WorkerStopped";
+    private const string ShutdownReady = "ShutdownReady";
 
     private readonly ServerHealthMonitor _monitor;
     private readonly ServerHealthCheckService _healthCheck;
@@ -261,7 +261,7 @@ internal sealed class ServerTrayApplicationContext : ApplicationContext
         try
         {
             var confirm = MessageBox.Show(
-                $"{action} Server и Worker?\n\nАктивные задания Worker могут быть прерваны.",
+                $"{action} бота?\n\nАктивные задания локального Worker могут быть прерваны.",
                 "TelegramBot",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning);
@@ -272,12 +272,12 @@ internal sealed class ServerTrayApplicationContext : ApplicationContext
 
             using var taskControl = StartTaskControl(restart);
             var result = await taskControl.StandardOutput.ReadLineAsync(_stoppingToken);
-            if (result != WorkerStopped)
+            if (result != ShutdownReady)
             {
                 throw new InvalidOperationException(result ?? "Task Scheduler returned no result.");
             }
 
-            _logger.LogInformation("Tray shutdown requested for Server and Worker: restart={Restart}", restart);
+            _logger.LogInformation("Tray shutdown requested: restart={Restart}", restart);
             _notifyIcon.Visible = false;
             _lifetime.StopApplication();
         }
@@ -286,11 +286,11 @@ internal sealed class ServerTrayApplicationContext : ApplicationContext
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Tray action failed for Server and Worker: restart={Restart}", restart);
+            _logger.LogWarning(ex, "Tray action failed: restart={Restart}", restart);
             if (!_stoppingToken.IsCancellationRequested)
             {
                 _notifyIcon.ShowBalloonTip(5000, "TelegramBot",
-                    $"Не удалось {action.ToLowerInvariant()} Server и Worker. Подробности в логах.", ToolTipIcon.Warning);
+                    $"Не удалось {action.ToLowerInvariant()} бота. {ex.Message}", ToolTipIcon.Warning);
             }
         }
         finally
@@ -305,61 +305,136 @@ internal sealed class ServerTrayApplicationContext : ApplicationContext
 
     private static Process StartTaskControl(bool restart)
     {
-        // PowerShell подтверждает остановку Worker через stdout и переживает завершение Server.
+        // PowerShell подтверждает готовность к остановке и переживает завершение Server.
         var script = $$"""
             $ErrorActionPreference = 'Stop'
             [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
             $restart = {{(restart ? "$true" : "$false")}}
             $serverName = '{{ServerTaskName}}'
             $workerName = '{{WorkerTaskName}}'
-            $root = '\'
+            $disabled = 1
+            $queued = 2
+            $ready = 3
+            $running = 4
+
+            function Find-Task($name) {
+                try {
+                    return $folder.GetTask($name)
+                } catch {
+                    # HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)
+                    if ($_.Exception.GetBaseException().HResult -ne -2147024894) { throw }
+                }
+            }
+
+            function Test-ScheduledServer($task, $process) {
+                if ($null -eq $task -or $task.State -ne $running) { return $false }
+                $actions = $task.Definition.Actions
+                if ($actions.Count -ne 1 -or $actions.Item(1).Type -ne 0) { return $false }
+                $actionPath = [Environment]::ExpandEnvironmentVariables($actions.Item(1).Path)
+                if ([IO.Path]::GetFullPath($actionPath) -ne $env:TELEGRAMBOT_TRAY_SERVER_PATH) { return $false }
+
+                $engineIds = foreach ($instance in $task.GetInstances(0)) { $instance.EnginePID }
+                if ($process.Id -in $engineIds) { return $true }
+
+                # На старых версиях Windows EnginePID может указывать на родительский движок задачи.
+                $processInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $($process.Id)"
+                $parentId = $processInfo.ParentProcessId
+                if ($parentId -notin $engineIds) { return $false }
+                $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $parentId"
+                return $null -ne $parent.CreationDate -and $parent.CreationDate -le $process.StartTime
+            }
 
             function Wait-TaskState($name, $states) {
                 for ($attempt = 0; $attempt -lt 40; $attempt++) {
-                    $state = (Get-ScheduledTask -TaskPath $root -TaskName $name).State
+                    $state = $folder.GetTask($name).State
                     if ($state -in $states) { return }
                     Start-Sleep -Milliseconds 250
                 }
-                throw "Task $name did not reach state $states."
+                throw "Состояние задачи $name не изменилось за отведённое время."
             }
 
-            try {
-                $worker = Get-ScheduledTask -TaskPath $root -TaskName $workerName
-                if ($restart) {
-                    $server = Get-ScheduledTask -TaskPath $root -TaskName $serverName
-                    if ($server.State -eq 'Disabled' -or $worker.State -eq 'Disabled') {
-                        throw 'TelegramBotServer or TelegramBotWorker is disabled in Task Scheduler.'
+            function Start-BotTask($name, [switch] $waitUntilReady) {
+                for ($attempt = 0; $attempt -lt 2; $attempt++) {
+                    try {
+                        if ($waitUntilReady) {
+                            Wait-TaskState $name @($ready)
+                            $waitUntilReady = $false
+                        }
+
+                        $task = $folder.GetTask($name)
+                        if ($task.State -eq $ready) { $null = $task.Run($null) }
+                        Wait-TaskState $name @($running)
+                        return
+                    } catch {
+                        if ($attempt -eq 1) { throw }
+                        Start-Sleep -Milliseconds 500
                     }
-                    $serverProcess = Get-Process -Id {{Environment.ProcessId}}
+                }
+            }
+
+            $workerWasActive = $false
+            $worker = $null
+            try {
+                $scheduler = New-Object -ComObject Schedule.Service
+                $null = $scheduler.Connect()
+                $folder = $scheduler.GetFolder('\')
+                $server = Find-Task $serverName
+                $serverProcess = Get-Process -Id {{Environment.ProcessId}}
+                if (Test-ScheduledServer $server $serverProcess) {
+                    $worker = Find-Task $workerName
+                } elseif ($restart) {
+                    throw 'Перезапуск из трея доступен для Server, запущенного Планировщиком Windows.'
+                }
+
+                if ($restart) {
+                    foreach ($task in @($server, $worker)) {
+                        if ($null -ne $task -and (!$task.Enabled -or !$task.Definition.Settings.AllowDemandStart)) {
+                            throw "Для задачи $($task.Name) запрещён запуск по запросу."
+                        }
+                    }
                     $null = $serverProcess.Handle
                 }
 
-                if ($worker.State -in 'Running', 'Queued') {
-                    Stop-ScheduledTask -InputObject $worker | Out-Null
+                if ($null -ne $worker) {
+                    $workerWasActive = $worker.State -in @($queued, $running)
+                    if ($workerWasActive) { $null = $worker.Stop(0) }
+                    Wait-TaskState $workerName @($ready, $disabled)
                 }
-                Wait-TaskState $workerName @('Ready', 'Disabled')
             } catch {
-                [Console]::WriteLine($_.Exception.Message)
+                $failure = $_.Exception.Message
+                if ($restart -and $workerWasActive) {
+                    try { Start-BotTask $workerName }
+                    catch { $failure += " Восстановление Worker завершилось ошибкой. $($_.Exception.Message)" }
+                }
+                [Console]::WriteLine($failure)
                 exit 1
             }
 
-            [Console]::WriteLine('{{WorkerStopped}}')
+            [Console]::WriteLine('{{ShutdownReady}}')
             [Console]::Out.Flush()
             if (-not $restart) { return }
 
+            $failures = @()
+            $serverExited = $false
             try {
                 if (-not $serverProcess.WaitForExit(60000)) {
-                    throw 'TelegramBotServer did not exit within 60 seconds.'
+                    throw 'Server не завершился в течение 60 секунд.'
                 }
-                Wait-TaskState $serverName 'Ready'
-                Start-ScheduledTask -TaskPath $root -TaskName $serverName | Out-Null
-                Start-ScheduledTask -TaskPath $root -TaskName $workerName | Out-Null
-                Wait-TaskState $serverName 'Running'
-                Wait-TaskState $workerName 'Running'
+                $serverExited = $true
+                Start-BotTask $serverName -waitUntilReady
             } catch {
+                $failures += "Server — $($_.Exception.Message)"
+            }
+
+            if ($null -ne $worker -and ($serverExited -or $workerWasActive)) {
+                try { Start-BotTask $workerName }
+                catch { $failures += "Worker — $($_.Exception.Message)" }
+            }
+
+            if ($failures.Count -gt 0) {
                 Add-Type -AssemblyName System.Windows.Forms
                 $null = [System.Windows.Forms.MessageBox]::Show(
-                    "Не удалось перезапустить Server и Worker.$([Environment]::NewLine)$($_.Exception.Message)",
+                    ($failures -join [Environment]::NewLine),
                     'TelegramBot')
                 exit 1
             }
@@ -376,6 +451,8 @@ internal sealed class ServerTrayApplicationContext : ApplicationContext
         startInfo.ArgumentList.Add("-NonInteractive");
         startInfo.ArgumentList.Add("-EncodedCommand");
         startInfo.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(script)));
+        startInfo.Environment["TELEGRAMBOT_TRAY_SERVER_PATH"] = Environment.ProcessPath
+            ?? throw new InvalidOperationException("Could not determine the current Server executable.");
         return Process.Start(startInfo) ?? throw new InvalidOperationException("Could not start Task Scheduler control.");
     }
 
