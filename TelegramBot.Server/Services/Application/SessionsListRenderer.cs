@@ -108,7 +108,9 @@ public sealed class SessionsListRenderer(
             if (file.Length > 80) file = file[..77] + "…";
             var reason = CompletionMessageFormatter.FormatReason(new SessionCommandInfo
             {
-                FilePath = command.FileName, RootPath = command.RootPath, ErrorMessage = command.ErrorMessage
+                FilePath = command.FileName,
+                RootPath = command.RootPath,
+                ErrorMessage = command.ErrorMessage
             });
             if (reason.Length > 100) reason = reason[..99] + "…";
             var label = CompletionMessageFormatter.StatusLabel(command.Status);

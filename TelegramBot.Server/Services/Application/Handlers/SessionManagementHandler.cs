@@ -205,7 +205,9 @@ public sealed class SessionManagementHandler(
         {
             var reason = CompletionMessageFormatter.FormatReason(new SessionCommandInfo
             {
-                FilePath = command.FileName, RootPath = command.RootPath, ErrorMessage = command.ErrorMessage
+                FilePath = command.FileName,
+                RootPath = command.RootPath,
+                ErrorMessage = command.ErrorMessage
             });
             var label = CompletionMessageFormatter.StatusLabel(command.Status);
             detail += $"\n{label}: {reason}";

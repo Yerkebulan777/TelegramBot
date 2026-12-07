@@ -30,7 +30,7 @@ public sealed class CommandPreparer(
     /// <summary>
     /// Проверяет команду: тип, файл, BIM-исполняемый файл.
     /// Если подготовка не удалась — возвращает причину. Запись терминального статуса остаётся
-    /// обязанностью ProcessRunner, чтобы она была атомарна с session-completed уведомлением.
+    /// обязанностью CommandOutcome, чтобы она была атомарна с session-completed уведомлением.
     /// </summary>
     public Task<CommandPreparationResult> PrepareAsync(PendingCommand cmd, bool usesMergeDwg, CancellationToken ct)
     {
@@ -71,7 +71,7 @@ public sealed class CommandPreparer(
     }
 
     // При обрыве сети File.Exists и чтение версии молча дают «нет файла»: это retry, а не permanent fail.
-    // В тексте не должно быть фраз из ProcessRunner.PermanentFailurePatterns.
+    // В тексте не должно быть фраз из CommandOutcome.PermanentFailurePatterns.
     private void ThrowIfRootUnreachable(PendingCommand cmd)
     {
         var rootPath = GetRootPath(cmd);

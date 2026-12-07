@@ -3,7 +3,6 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using TelegramBot.Core.Config;
 using TelegramBot.Core.Constants;
-using TelegramBot.Core.Helpers;
 using TelegramBot.Core.Models;
 using TelegramBot.Data;
 using TelegramBot.Worker.Helpers;
@@ -11,10 +10,11 @@ using TelegramBot.Worker.Helpers;
 namespace TelegramBot.Worker.Services;
 
 /// <summary>
-/// Координирует запуск, ожидание и обработку результатов внешних процессов.
+/// Управляет запуском, ожиданием и остановкой внешних процессов.
 /// </summary>
 public sealed class ProcessRunner(
     CommandHandoff commandHandoff,
+    CommandOutcome commandOutcome,
     ProcessLaunchGate launchGate,
     OutputCollector outputCollector,
     CommandDataService commandDataService,
@@ -33,7 +33,6 @@ public sealed class ProcessRunner(
     private const int PerProcessKillTimeoutSeconds = 10;
     private const int StreamDrainTimeoutMs = 10_000;
     private const int ShutdownLeaseRetryDelaySeconds = 15;
-    private const int RevitOpenRetryDelaySeconds = 10;
 
     /// <summary>Снимок запущенных процессов для health-мониторинга и shutdown kill.</summary>
     public IEnumerable<KeyValuePair<int, Process>> ActiveProcesses
@@ -67,7 +66,7 @@ public sealed class ProcessRunner(
         timeoutCts.CancelAfter(TimeSpan.FromMinutes(_workerOptions.ProcessTimeoutMinutes));
         var timeoutToken = timeoutCts.Token;
 
-        var removeArtifacts = false;
+        var outcomeWritten = false;
         try
         {
             try
@@ -78,14 +77,14 @@ public sealed class ProcessRunner(
                     logger.LogInformation(
                         "Applying saved plugin result without relaunch: id={CommandId}, corr={CorrelationId}",
                         cmd.CommandId, cmd.CorrelationId);
-                    removeArtifacts = await ApplyCommandResultAsync(cmd, previousResult, sw);
+                    outcomeWritten = await commandOutcome.ApplyCommandResultAsync(cmd, previousResult, sw);
                     return;
                 }
 
                 var (startInfo, preparationError) = await handoff.PrepareAsync(timeoutToken);
                 if (startInfo is null)
                 {
-                    removeArtifacts = await CompleteCommandAsync(cmd, Statuses.Failed, preparationError);
+                    outcomeWritten = await commandOutcome.CompleteCommandAsync(cmd, Statuses.Failed, preparationError);
                     return;
                 }
 
@@ -95,12 +94,12 @@ public sealed class ProcessRunner(
                     return;
                 }
 
-                removeArtifacts = await WaitAndHandleResultAsync(cmd, process, handoff, sw, timeoutToken);
+                outcomeWritten = await WaitAndHandleResultAsync(cmd, process, handoff, sw, timeoutToken);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
                 // Timeout — не shutdown
-                removeArtifacts = await HandleTimeoutAsync(cmd, process, handoff, sw, ct);
+                outcomeWritten = await HandleTimeoutAsync(cmd, process, handoff, sw, ct);
                 return;
             }
             catch (OperationCanceledException)
@@ -111,7 +110,7 @@ public sealed class ProcessRunner(
             catch (Exception ex) when (!ct.IsCancellationRequested && ex is not CommandPersistenceException)
             {
                 // Для исключения при запуске процесса передаём exitCode = null — классификация по типу исключения
-                removeArtifacts = await HandleFailureAsync(cmd, ex.Message, sw, ex: ex);
+                outcomeWritten = await commandOutcome.HandleFailureAsync(cmd, ex.Message, sw, ex: ex);
                 return;
             }
         }
@@ -119,14 +118,11 @@ public sealed class ProcessRunner(
         {
             logger.LogError(ex, "Persistence after BIM work: id={CommandId}, corr={CorrelationId}",
                 cmd.CommandId, cmd.CorrelationId);
-            await ReleaseLeaseAfterPersistenceFailureAsync(cmd);
+            await commandOutcome.ReleaseLeaseAfterPersistenceFailureAsync(cmd);
         }
         finally
         {
-            if (removeArtifacts && !ct.IsCancellationRequested)
-            {
-                handoff.Cleanup();
-            }
+            CommandOutcome.CleanupArtifacts(handoff, outcomeWritten, ct);
 
             // На shutdown tracking держит CommandExecutionService (kill + release lease).
             if (!ct.IsCancellationRequested && _tracked.TryRemove(cmd.CommandId, out var tracked))
@@ -194,7 +190,7 @@ public sealed class ProcessRunner(
 
         var commandResult = await handoff.ReadResultAsync(process, sw, ct)
             ?? throw new InvalidOperationException("A finished process must have an outcome.");
-        return await ApplyCommandResultAsync(cmd, commandResult, sw);
+        return await commandOutcome.ApplyCommandResultAsync(cmd, commandResult, sw);
     }
 
     /// <summary>
@@ -225,13 +221,13 @@ public sealed class ProcessRunner(
         {
             logger.LogWarning("Timeout after success, result applied: id={CommandId}, corr={CorrelationId}",
                 cmd.CommandId, cmd.CorrelationId);
-            return await ApplyCommandResultAsync(cmd, saved, sw);
+            return await commandOutcome.ApplyCommandResultAsync(cmd, saved, sw);
         }
 
         logger.LogError("Timeout: id={CommandId}, cmd={Cmd}, corr={CorrelationId}, to={Timeout}m, elapsed={Elapsed:F1}s",
             cmd.CommandId, cmd.CommandText, cmd.CorrelationId, _workerOptions.ProcessTimeoutMinutes, sw.Elapsed.TotalSeconds);
 
-        return await CompleteCommandAsync(cmd, Statuses.Failed,
+        return await commandOutcome.CompleteCommandAsync(cmd, Statuses.Failed,
             errorMessage: $"Process timed out after {_workerOptions.ProcessTimeoutMinutes} min");
     }
 
@@ -338,103 +334,6 @@ public sealed class ProcessRunner(
         }
     }
 
-    /// <summary>
-    /// Планирует retry (для ProcessCrashError) или помечает команду как Failed (для InvalidFileError).
-    /// </summary>
-    private async Task<bool> HandleFailureAsync(
-        PendingCommand cmd,
-        string errorMessage,
-        Stopwatch sw,
-        int? exitCode = null,
-        Exception? ex = null,
-        ResultAnalyzer.CommandResult.FailureDisposition failureDisposition = ResultAnalyzer.CommandResult.FailureDisposition.Classify)
-    {
-        sw.Stop();
-
-        if (failureDisposition == ResultAnalyzer.CommandResult.FailureDisposition.RetryRevitOpenOnce)
-        {
-            if (cmd.RetryCount == 0)
-            {
-                DateTime nextRetryAt = DateTime.UtcNow.AddSeconds(RevitOpenRetryDelaySeconds);
-                var newRetryCount = await TryScheduleRetryAsync(cmd, nextRetryAt, errorMessage);
-                if (newRetryCount is null)
-                {
-                    return false;
-                }
-                logger.LogWarning(
-                    "Revit open retry scheduled: cmd={Cmd}, id={Id}, corr={CorrelationId}, attempt={Attempt}, retryAt={Next:O}, ms={ElapsedMs}, err={Msg}",
-                    cmd.CommandText, cmd.CommandId, cmd.CorrelationId, newRetryCount, nextRetryAt, sw.ElapsedMilliseconds, errorMessage);
-                return true;
-            }
-
-            const string retryFailureSuffix = " Автоматическая повторная попытка открытия модели также завершилась неудачей.";
-            string finalErrorMessage = errorMessage + retryFailureSuffix;
-            logger.LogError(
-                "Revit open retry exhausted: cmd={Cmd}, id={Id}, corr={CorrelationId}, attempt={Attempt}, ms={ElapsedMs}, err={Msg}",
-                cmd.CommandText, cmd.CommandId, cmd.CorrelationId, cmd.RetryCount + 1, sw.ElapsedMilliseconds, finalErrorMessage);
-            return await CompleteCommandAsync(cmd, Statuses.Failed, errorMessage: finalErrorMessage);
-        }
-
-        if (failureDisposition == ResultAnalyzer.CommandResult.FailureDisposition.PermanentPlugin)
-        {
-            // Валидный result.xml status=Failed — плагин осознанно записал ошибку: permanent, retry бессмысленен.
-            logger.LogInformation("Plugin permanent fail (no retry): cmd={Cmd}, id={Id}, corr={CorrelationId}, ms={ElapsedMs}, err={Msg}",
-                cmd.CommandText, cmd.CommandId, cmd.CorrelationId, sw.ElapsedMilliseconds, errorMessage);
-            return await CompleteCommandAsync(cmd, Statuses.Failed, errorMessage: errorMessage);
-        }
-
-        var isPermanent = IsPermanentFailure(errorMessage, ex);
-
-        // Лог решения классификатора — развилка retry/Failed: по exitCode, типу исключения или паттерну текста.
-        logger.LogInformation("Classify: cmd={Cmd}, id={Id}, corr={CorrelationId}, attempt={Attempt}/{Max}, exit={ExitCode}, permanent={IsPermanent}, err={Msg}",
-            cmd.CommandText, cmd.CommandId, cmd.CorrelationId, cmd.RetryCount + 1, _workerOptions.MaxRetries, ExitCodeFormatter.Format(exitCode), isPermanent, errorMessage);
-
-        if (isPermanent)
-        {
-            var written = await CompleteCommandAsync(cmd, Statuses.Failed, errorMessage: errorMessage);
-            logger.LogError(ex, "Permanent fail: cmd={Cmd}, id={Id}, corr={CorrelationId}, exit={ExitCode}, ms={ElapsedMs}, err={Msg}",
-                cmd.CommandText, cmd.CommandId, cmd.CorrelationId, ExitCodeFormatter.Format(exitCode), sw.ElapsedMilliseconds, errorMessage);
-            return written;
-        }
-        else if (cmd.RetryCount < _workerOptions.MaxRetries)
-        {
-            var baseDelay = _workerOptions.RetryDelayBaseSeconds * (1 << cmd.RetryCount);
-            var jitterSeconds = Random.Shared.Next(0, _workerOptions.RetryDelayBaseSeconds);
-            var nextRetryAt = DateTime.UtcNow.AddSeconds(baseDelay + jitterSeconds);
-            var newRetryCount = await TryScheduleRetryAsync(cmd, nextRetryAt, errorMessage);
-            if (newRetryCount is null)
-            {
-                return false;
-            }
-            logger.LogWarning(ex, "Retry: cmd={Cmd}, id={Id}, corr={CorrelationId}, attempt={Attempt}/{Max}, retryAt={Next:O}, exit={ExitCode}, ms={ElapsedMs}, err={Msg}",
-                cmd.CommandText, cmd.CommandId, cmd.CorrelationId, newRetryCount, _workerOptions.MaxRetries,
-                nextRetryAt, ExitCodeFormatter.Format(exitCode), sw.ElapsedMilliseconds, errorMessage);
-            return true;
-        }
-        else
-        {
-            var written = await CompleteCommandAsync(cmd, Statuses.Failed, errorMessage: errorMessage);
-            logger.LogError(ex, "Fail after retries: cmd={Cmd}, id={Id}, corr={CorrelationId}, attempt={Attempt}, exit={ExitCode}, ms={ElapsedMs}, err={Msg}",
-                cmd.CommandText, cmd.CommandId, cmd.CorrelationId, cmd.RetryCount + 1, ExitCodeFormatter.Format(exitCode), sw.ElapsedMilliseconds, errorMessage);
-            return written;
-        }
-    }
-
-    private async Task<bool> CompleteCommandAsync(
-        PendingCommand command, string status, string? errorMessage = null, string? exportFolder = null)
-    {
-        var (written, notified) = await commandDataService.CompleteCommandAndNotifyAsync(
-            command, status, errorMessage: errorMessage, exportFolder: exportFolder);
-        if (written)
-        {
-            logger.LogDebug(
-                "Terminal command persisted: id={CommandId}, status={Status}, sessionCompletionNotified={SessionCompletionNotified}",
-                command.CommandId, status, notified);
-        }
-
-        return written;
-    }
-
     private void TrackStartedProcess(int commandId, Process process)
     {
         if (_tracked.TryGetValue(commandId, out var tracked))
@@ -460,95 +359,4 @@ public sealed class ProcessRunner(
 
         await launchGate.StartAsync(gate, cmd.CommandId, ct, Start);
     }
-
-    private async Task ReleaseLeaseAfterPersistenceFailureAsync(PendingCommand cmd)
-    {
-        try
-        {
-            var released = await commandDataService.ReleaseClaimedLeaseAsync(
-                cmd.CommandId,
-                cmd.Lease,
-                DateTime.UtcNow.AddSeconds(ShutdownLeaseRetryDelaySeconds),
-                "Command persistence failed");
-            if (released)
-            {
-                logger.LogInformation("Released lease after persistence failure: id={CommandId}", cmd.CommandId);
-            }
-        }
-        catch (Exception releaseEx)
-        {
-            logger.LogWarning(releaseEx, "Lease release after persistence failure failed: id={CommandId}", cmd.CommandId);
-        }
-    }
-
-    private async Task<bool> ApplyCommandResultAsync(
-        PendingCommand cmd, ResultAnalyzer.CommandResult commandResult, Stopwatch sw)
-    {
-        if (commandResult.IsSuccess)
-        {
-            return await CompleteCommandAsync(
-                cmd, Statuses.Done, errorMessage: commandResult.WarningMessage, exportFolder: commandResult.ExportFolder);
-        }
-
-        if (commandResult.IsCancelled)
-        {
-            return await CompleteCommandAsync(cmd, Statuses.Failed, errorMessage: commandResult.ErrorMessage);
-        }
-
-        if (commandResult.IsFailure)
-        {
-            return await HandleFailureAsync(
-                cmd,
-                commandResult.ErrorMessage!,
-                sw,
-                commandResult.ExitCode,
-                failureDisposition: commandResult.Disposition);
-        }
-
-        return false;
-    }
-
-    private async Task<int?> TryScheduleRetryAsync(PendingCommand cmd, DateTime nextRetryAt, string errorMessage)
-    {
-        var retryCount = await commandDataService.ScheduleRetryAsync(
-            cmd.CommandId, cmd.Lease, nextRetryAt, errorMessage);
-        if (retryCount is null)
-        {
-            logger.LogWarning(
-                "Retry not scheduled: id={CommandId} (lease mismatch or not processing)",
-                cmd.CommandId);
-        }
-
-        return retryCount;
-    }
-
-    // ACL/UNC/access denied — transient retry, не этот список и не UnauthorizedAccessException.
-    private static readonly string[] PermanentFailurePatterns =
-    [
-        "not found",
-        "no such file",
-        "invalid file",
-        "file does not exist",
-        "unsupported command:",
-        "notimplemented:",
-        "no such directory",
-        "файл не найден",
-        "не удается найти указанный файл",
-        "не удаётся найти указанный файл",
-        "путь не найден",
-        "недопустимый файл",
-        "неверный формат файла",
-    ];
-
-    private static bool IsPermanentFailure(string errorMessage, Exception? exception)
-    {
-        if (exception is FileNotFoundException or DirectoryNotFoundException or PathTooLongException)
-        {
-            return true;
-        }
-
-        var message = errorMessage.ToLowerInvariant();
-        return PermanentFailurePatterns.Any(message.Contains);
-    }
-
 }

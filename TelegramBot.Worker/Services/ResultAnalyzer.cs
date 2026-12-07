@@ -59,7 +59,7 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
 
                 if (result.Status is ResultStatus.Done or ResultStatus.Failed or ResultStatus.Cancelled)
                 {
-                    // ProcessRunner removes the file after the outcome is persisted.
+                    // CommandOutcome allows cleanup after the outcome is persisted.
                     return (ResultFileReadStatus.Valid, result, null);
                 }
 
