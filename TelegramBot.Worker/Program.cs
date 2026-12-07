@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Options;
 using Serilog;
 using System.Runtime.Versioning;
@@ -27,8 +26,6 @@ public static class Program
         try
         {
             using var host = Host.CreateDefaultBuilder(args)
-
-                .UseWindowsService(options => options.ServiceName = "TelegramBotWorker")
 
                 .ConfigureAppConfiguration((context, config) =>
                 {
@@ -72,9 +69,8 @@ public static class Program
 
                     _=services.Configure<FileSystemOptions>(context.Configuration.GetSection(FileSystemOptions.SectionName));
 
-                    // BIM-интеграция (Revit + Navisworks + AutoCAD)
+                    // BIM-интеграция (Revit + AutoCAD)
                     _=services.AddSingleton<RevitVersionDetector>();
-                    _=services.AddSingleton<NavisworksPathResolver>();
                     _=services.AddSingleton<AutoCadPathResolver>();
                     _=services.AddSingleton<RevitPathResolver>();
                     _=services.AddSingleton<DialogDismisser>();
@@ -101,7 +97,7 @@ public static class Program
                 {
                     SerilogSetup.ConfigureFileLogging(context.Configuration, services, loggerConfiguration, "Worker");
 
-                    // Отдельный файл для BIM-специфичных логов (Revit, Navisworks — TelegramBot.BimLib.*)
+                    // Отдельный файл для BIM-специфичных логов (Revit — TelegramBot.BimLib.*)
                     var logBasePath = SerilogSetup.GetConfiguredLogBasePath(context.Configuration);
                     _ = loggerConfiguration.WriteTo.Logger(lc => lc
                         .MinimumLevel.Information()

@@ -67,6 +67,30 @@ internal static class ApplicationSettings
         return root["ConnectionStrings"]?["Postgres"]?.GetValue<string>();
     }
 
+    internal static string? TryGetLocalToken(string applicationDirectory)
+    {
+        var path = Path.Combine(applicationDirectory, "appsettings.Local.json");
+        return ReadOrCreateObject(path)["TelegramBot"]?["Token"]?.GetValue<string>();
+    }
+
+    internal static async Task WriteAdminUserIdAsync(
+        string applicationDirectory,
+        long adminUserId,
+        CancellationToken cancellationToken)
+    {
+        var path = Path.Combine(applicationDirectory, "appsettings.Local.json");
+        var root = ReadOrCreateObject(path);
+
+        if (root["TelegramBot"] is not JsonObject telegramBot)
+        {
+            telegramBot = [];
+            root["TelegramBot"] = telegramBot;
+        }
+
+        telegramBot["AdminUserId"] = adminUserId;
+        await WriteObjectAsync(path, root, cancellationToken);
+    }
+
     internal static async Task PingAsync(string connectionString, CancellationToken cancellationToken)
     {
         await using var connection = new NpgsqlConnection(connectionString);
@@ -95,13 +119,16 @@ internal static class ApplicationSettings
         }
 
         connectionStrings["Postgres"] = connectionString;
-        await File.WriteAllTextAsync(
+        await WriteObjectAsync(path, root, cancellationToken);
+        await Console.Out.WriteLineAsync($"Wrote PostgreSQL connection settings to {path}.");
+    }
+
+    private static Task WriteObjectAsync(string path, JsonObject root, CancellationToken cancellationToken) =>
+        File.WriteAllTextAsync(
             path,
             root.ToJsonString(LocalJsonOptions) + Environment.NewLine,
             Encoding.UTF8,
             cancellationToken);
-        await Console.Out.WriteLineAsync($"Wrote PostgreSQL connection settings to {path}.");
-    }
 
     private static JsonObject ReadOrCreateObject(string path)
     {

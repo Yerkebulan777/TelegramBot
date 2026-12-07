@@ -50,22 +50,20 @@ public sealed class SessionsListRenderer(
     /// </summary>
     public static string BuildStatusReply(SessionStatus sessionStatus, List<SessionCommands>? sessionCommands = null)
     {
-        var projectName = MarkdownHelper.Escape(sessionStatus.ProjectName!);
+        var projectName = sessionStatus.ProjectName;
 
         if (sessionCommands == null || sessionCommands.Count == 0)
         {
-            return $"*{projectName}*\n  📅 {sessionStatus.CreatedAt:dd.MM.yyyy · HH:mm}";
+            return $"{projectName}\n  📅 {sessionStatus.CreatedAt:dd.MM.yyyy · HH:mm}";
         }
 
-        var statusIcon = sessionStatus.Status switch
-        {
-            Statuses.Done => "✅",
-            Statuses.Failed => "❌",
-            Statuses.Deleted => "🗑",
-            _ => "🔄"
-        };
+        // Sessions.Status не хранит Done/Failed — итог виден только по командам.
+        var statusIcon = sessionCommands.Any(c => c.Status is Statuses.Pending or Statuses.Processing) ? "🔄"
+            : sessionCommands.Any(c => c.Status == Statuses.Failed) ? "❌"
+            : sessionCommands.Any(c => !string.IsNullOrWhiteSpace(c.ErrorMessage)) ? "⚠️"
+            : "✅";
 
-        var header = $"{statusIcon} *{projectName}*\n  📅 {sessionStatus.CreatedAt:dd.MM.yyyy · HH:mm}";
+        var header = $"{statusIcon} {projectName}\n  📅 {sessionStatus.CreatedAt:dd.MM.yyyy · HH:mm}";
 
         var commandLines = sessionCommands
             .GroupBy(c => c.Command)
@@ -97,7 +95,7 @@ public sealed class SessionsListRenderer(
                     groupStatusIcon = "🔄";
                 }
 
-                return $"📦 *{group.Key}* ({doneInGroup}/{totalInGroup}) {groupStatusIcon} · {totalInGroup} {filesLabel}";
+                return $"📦 {group.Key} ({doneInGroup}/{totalInGroup}) {groupStatusIcon} · {totalInGroup} {filesLabel}";
             });
 
         var commandsText = string.Join("\n", commandLines);

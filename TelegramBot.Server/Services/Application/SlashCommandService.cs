@@ -462,11 +462,16 @@ public sealed class SlashCommandService(
                     $"{questionText}\n\nСводка модели Revit (экспорт DATA):\n{dataContext}",
                     cancellationToken);
             }
-            catch (Exception ex) when (ex is InvalidOperationException or System.Text.Json.JsonException)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested
+                && ex is InvalidOperationException or System.Text.Json.JsonException
+                    or HttpRequestException or TaskCanceledException)
             {
                 logger.LogWarning("Ask failed: user={UserId}, reason={Reason}", userId, ex.Message);
+                var reply = ex is HttpRequestException or TaskCanceledException
+                    ? "Сервис ИИ не отвечает. Повторите позже."
+                    : ex.Message;
                 _ = await messageTrackingService.TrackAsync(
-                    outputService.SendMessageAsync(userId, ex.Message, cancellationToken), session);
+                    outputService.SendMessageAsync(userId, reply, cancellationToken), session);
                 return;
             }
 

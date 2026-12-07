@@ -26,6 +26,18 @@ try
         return await PostgresEnsureCommand.RunAsync(ParseEnsureArguments(args));
     }
 
+    if (string.Equals(args[0], "find-admin", StringComparison.OrdinalIgnoreCase) && args.Length == 3)
+    {
+        return await AdminCommand.FindAsync(Path.GetFullPath(args[1]), args[2]);
+    }
+
+    if (string.Equals(args[0], "set-admin", StringComparison.OrdinalIgnoreCase) && args.Length == 3)
+    {
+        await ApplicationSettings.WriteAdminUserIdAsync(
+            Path.GetFullPath(args[1]), long.Parse(args[2]), CancellationToken.None);
+        return 0;
+    }
+
     PrintUsage();
     return 2;
 }
@@ -71,4 +83,6 @@ static void PrintUsage()
     Console.Error.WriteLine("Usage:");
     Console.Error.WriteLine("  PostgresConnectionCheck check <application-directory>");
     Console.Error.WriteLine("  PostgresConnectionCheck ensure [--server <dir>] [--worker <dir>]");
+    Console.Error.WriteLine("  PostgresConnectionCheck find-admin <server-directory> <output-file>");
+    Console.Error.WriteLine("  PostgresConnectionCheck set-admin <server-directory> <telegram-user-id>");
 }

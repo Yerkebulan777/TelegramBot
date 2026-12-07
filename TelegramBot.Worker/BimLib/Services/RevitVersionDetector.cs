@@ -100,7 +100,11 @@ public sealed class RevitVersionDetector(
                 ExecutablePath = pathResolver.ResolveExecutablePath(year)
             };
 
-            AddToCache(cacheKey, detected);
+            // Без пути не кешируем: после установки Revit перезапуск Worker не нужен.
+            if (detected.ExecutablePath is not null)
+            {
+                AddToCache(cacheKey, detected);
+            }
             return detected;
         }
         catch (OperationCanceledException)

@@ -16,7 +16,6 @@ public sealed class CommandPreparer(
     IOptions<FileSystemOptions> fileSystemOptions,
     CommandTaskFileStore taskFileStore,
     RevitVersionDetector versionDetector,
-    NavisworksPathResolver navisworksPathResolver,
     MergeDwgCommandPreparer mergeDwgPreparer,
     ILogger<CommandPreparer> logger)
 {
@@ -55,7 +54,9 @@ public sealed class CommandPreparer(
             return Task.FromResult(mergeDwgPreparer.Prepare(cmd, commandCfg));
         }
 
-        var (resolvedPath, resolutionError) = ResolveExecutablePath(cmd, commandCfg.ExecutablePath, cmd.CommandText, ct);
+        var (resolvedPath, resolutionError) = CommandTraits.RequiresRevit(cmd.CommandText)
+            ? ResolveRevitPath(cmd, cmd.CommandText, ct)
+            : (commandCfg.ExecutablePath, null);
         if (resolvedPath == null)
         {
             ThrowIfRootUnreachable(cmd);
@@ -159,23 +160,6 @@ public sealed class CommandPreparer(
         return true;
     }
 
-    /// <summary>Пытается определить версию Revit/Navisworks через BimLib и вернуть полный путь к исполняемому файлу.</summary>
-    private (string? resolvedPath, string? errorMessage) ResolveExecutablePath(
-        PendingCommand cmd, string configuredPath, string commandText, CancellationToken ct)
-    {
-        if (CommandTraits.RequiresRevit(commandText))
-        {
-            return ResolveRevitPath(cmd, commandText, ct);
-        }
-
-        if (commandText is CommandCodes.ClashRep)
-        {
-            return ResolveNavisworksPath(commandText) ?? (configuredPath, null);
-        }
-
-        return (configuredPath, null);
-    }
-
     /// <summary>Резолвит путь к Revit.exe через BimLib.</summary>
     private (string? resolvedPath, string? errorMessage) ResolveRevitPath(
         PendingCommand cmd, string commandText, CancellationToken ct)
@@ -215,30 +199,6 @@ public sealed class CommandPreparer(
             logger.LogWarning(ex, "BimLib detect fail for {Cmd}", commandText);
             return (null, RevitVersionDetectionError);
         }
-    }
-
-    /// <summary>Резолвит путь к Navisworks/FileConvert.exe через BimLib.</summary>
-    private (string? resolvedPath, string? errorMessage)? ResolveNavisworksPath(string commandText)
-    {
-        try
-        {
-            var path = navisworksPathResolver.ResolveLatestExecutable();
-            if (path == null)
-            {
-                var msg = "Navisworks не установлен на сервере. Пожалуйста, установите Navisworks или обратитесь к администратору.";
-                logger.LogWarning("Resolve fail: {Cmd}: {Msg}", commandText, msg);
-                return (null, msg);
-            }
-
-            logger.LogDebug("{Cmd} via BimLib: {Path}", commandText, path);
-            return (path, null);
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "Navisworks resolve fail for {Cmd}, fallback", commandText);
-        }
-
-        return null;
     }
 
     /// <summary>Создаёт ProcessStartInfo из конфигурации команды.</summary>

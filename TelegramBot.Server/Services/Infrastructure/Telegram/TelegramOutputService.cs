@@ -30,7 +30,7 @@ public class TelegramOutputService(
         {
             var t = await botClient.SendMessage(
                 chatId: new ChatId(userId),
-                text: MarkdownHelper.Escape(message, ParseMode.MarkdownV2),
+                text: MarkdownHelper.Escape(message),
                 parseMode: ParseMode.MarkdownV2,
                 cancellationToken: cancellationToken);
             logger.LogDebug("Sent: {UserId}: {Message}", userId, message);

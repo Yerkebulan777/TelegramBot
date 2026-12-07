@@ -25,7 +25,7 @@ Telegram → Session + Commands (1 tx)
 Priority (меньше = раньше): PDF/DWG (1) → NWC (2) → IFC/RESAVE (3) → DATA/VRPACK (4) → остальное (5).  
 `Partition = "file:" + md5(lower(FilePath))` — одна команда на partition.
 
-Корень: `RuntimeSettings.root_path` (+ admin user id). Первый успешный путь закрепляет admin. Ошибка чтения admin → отказ смены корня (fail-closed). Буква диска/`UNC` → `UncPathResolver`; в Telegram UNC не показывается. Снимок пишется в `Commands.RootPath`. `RootPathSetup` кладёт заявку на 30 мин; активный путь меняет только подтверждение admin в `/help`.
+Корень: `RuntimeSettings.root_path` (+ admin user id). Admin — `TelegramBot:AdminUserId` (записывает Setup, Server при старте переносит в `RuntimeSettings`); если он не задан, admin закрепляется первым успешным путём. Ошибка чтения admin → отказ смены корня (fail-closed). Буква диска/`UNC` → `UncPathResolver`; в Telegram UNC не показывается. Снимок пишется в `Commands.RootPath`. `RootPathSetup` кладёт заявку на 30 мин; активный путь меняет только подтверждение admin в `/help`.
 
 ## 2. Claim
 
@@ -37,7 +37,7 @@ Priority (меньше = раньше): PDF/DWG (1) → NWC (2) → IFC/RESAVE (
 
 ## 3. Подготовка и запуск
 
-`CommandPreparer`: конфиг, валидация FilePath по снимку RootPath, resolve Revit/Navisworks/AutoCAD.  
+`CommandPreparer`: конфиг, валидация FilePath по снимку RootPath, resolve Revit/AutoCAD.  
 `CommandHandoff` готовит запрос и читает ответ плагина. Revit получает путь к проверенному по XSD TaskFile через `REVITBIMFUSION_TASK_FILE` и запускается с `/language RUS`. `MERGEDWG` использует `.scr` и status JSON с FileShare и retry чтения. Старт Revit и AutoCAD — через `ProcessLaunchGate` (`CommandTraits.GetLaunchGate`; ≥ 15 с между глобальными `Process.Start()` одного продукта, состояние — `ProcessLaunchState`). Прочие команды — сразу. Статус уже `processing` во время ожидания gate.
 
 ## 4. Результат
@@ -55,7 +55,7 @@ Priority (меньше = раньше): PDF/DWG (1) → NWC (2) → IFC/RESAVE (
 | `MERGEDWG` status JSON `success=false` / битый JSON | permanent `Failed` |
 | `MERGEDWG` status отсутствует / sharing после retry | retry / permanent по exit |
 | wrapper без ResultFile, exit 0 / ≠0 | `Done` / retry / permanent |
-| timeout | kill, `Failed` без retry |
+| timeout | kill; если плагин уже записал успех — `Done`, иначе `Failed` без retry |
 
 stdout/stderr: 64 KiB capture. После `WaitForExitAsync` sync `WaitForExit` ограничен 10 с (drain redirected pipes); таймаут → kill дерева. После записи исхода Worker удаляет файлы запроса и ответа используемого протокола. После Revit каталог `RBF-{GUID}` под `%TEMP%` убирает `RevitTemporaryDirectoryCleaner`. При ошибке записи БД файлы запроса и ответа сохраняются, Worker отпускает lease в `pending` (`NextRetryAt` ≈ now+15 с). Следующий claim сначала проверяет сохранённый ResultFile или status JSON. Валидный ответ обрабатывается без нового `Process.Start`. При подготовке свежего запроса оставшийся ответ переносится в `.previous`.
 
@@ -72,7 +72,7 @@ Transient: `RetryDelayBaseSeconds × 2^RetryCount + jitter`; после `MaxRetr
 
 Terminal transition и lease-Failed — один session advisory lock: статус → при отсутствии активных команд + Done/Failed → `CompletionNotified` + одна запись `session_completed`.
 
-`NotificationSenderService`: poll 3 с, sender advisory lock, до 20 событий/цикл, lease 5 мин. Раз в минуту — recover до 100 сессий без outbox и requeue `session_completed` со статусом `failed` (не чаще чем раз в 15 мин). Telegram timeout 30 с; 429 → `retry_after` под общей блокировкой; transient → `NextAttemptAt` (до 300 с); 400/403 → failed. Ack + tracking — одна tx (at-least-once). Окно дубля: процесс упал после accept Telegram и до `MarkSent` — повтор той же записи outbox; идемпотентный ключ в текст не вставляем.
+`NotificationSenderService`: poll 3 с, sender advisory lock, до 20 событий/цикл, lease 5 мин. Раз в минуту — recover до 100 сессий без outbox и requeue `session_completed` со статусом `failed` (не чаще чем раз в 15 мин, пока `Attempts` < 20). Telegram timeout 30 с; 429 → `retry_after` под общей блокировкой; transient → `NextAttemptAt` (до 300 с); 400/403 → failed. Ack + tracking — одна tx (at-least-once). Окно дубля: процесс упал после accept Telegram и до `MarkSent` — повтор той же записи outbox; идемпотентный ключ в текст не вставляем.
 
 `CompletionMessageFormatter` — чистый текст для любого итога: код команды, проект, имена файлов, затем `выполнено без ошибок` / `есть ошибки` / `есть предупреждения`. При сбое — `Ошибка:` и причина по файлу; warning плагина — `Предупреждение:`. Перевод типовых причин только при отображении; UNC в причине сжимается до имени файла.
 
@@ -80,7 +80,7 @@ Terminal transition и lease-Failed — один session advisory lock: стат
 
 - Lease recovery → pending или Failed + outbox  
 - Process monitor + DialogDismisser (kill только через ProcessRunner; заголовок «Revit» не матчится как произвольный диалог)  
-- Soft-delete сессий старше `CompletedSessionRetentionDays`, пока есть `session_completed` не в `sent` (requeue failed outbox ждёт 15 мин и требует `s.Status != 'Deleted'`)
+- Soft-delete сессий старше `CompletedSessionRetentionDays`, кроме тех, где `session_completed` ещё `pending`/`processing` (requeue failed outbox ждёт 15 мин и требует `s.Status != 'Deleted'`)
 - История `/status`: 15 последних команд на пользователя. Более старые `Done`/`Failed` помечаются `Deleted` в той же транзакции, что и загрузка списка, и тем же циклом cleanup; пустая после этого сессия тоже `Deleted`, её tracked-сообщения получают `DeleteAfter=NOW`. Сессия, где есть `pending`/`processing`, и сессия с `session_completed` не в `sent` не обрезаются совсем — итоговый отчёт видит все файлы  
 - Telegram cleanup: Kind (interface/temporary/completion/job_status); interactive ставит `DeleteAfter=NOW` для устаревшего UI, кроме `completion`; итог сессии (успех и ошибка) пишется как `temporary` и снимается следующим сообщением или колбэком, иначе 24 ч; прочий `temporary` — иначе 5 мин; остальной UI — 24 ч; цикл каждую минуту, batch 500, пакеты Telegram до 100; после `MaximumDeletionAgeHours` (47) — удаление только tracking-записи. Soft-delete сессии (вручную и retention) в той же транзакции ставит её tracked-сообщения, включая completion, на `DeleteAfter=NOW` и сразу зовёт Telegram; строка трекинга снимается только после подтверждения. Уже удалённые сессии и доставленные итоги со старым Kind=`completion` догоняются при инициализации схемы  
 - Soft-delete команд и сессий не трогает `processing`; `/status` list/count/details/delete только с `UserId`  

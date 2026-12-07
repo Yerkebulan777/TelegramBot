@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Hosting.WindowsServices;
 using Serilog;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -26,7 +25,6 @@ public static class Program
         try
         {
             var host = Host.CreateDefaultBuilder(args)
-                .UseWindowsService(options => options.ServiceName = "TelegramBotServer")
                 .ConfigureAppConfiguration((context, config) =>
                 {
                     _=config.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: true);
@@ -41,6 +39,7 @@ public static class Program
         }
         catch (Exception ex)
         {
+            Environment.ExitCode = 1;
             Log.Fatal(ex, "Application terminated unexpectedly");
         }
         finally

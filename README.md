@@ -43,9 +43,16 @@ dotnet build TelegramBot.slnx
   "ConnectionStrings": {
     "Postgres": "Host=localhost;Database=telegram_bot;Username=postgres;Password=postgres;Timeout=30;Minimum Pool Size=2;Connection Idle Lifetime=300"
   },
-  "TelegramBot": { "Token": "BOT_TOKEN" }
+  "TelegramBot": {
+    "Token": "BOT_TOKEN",
+    "AllowedUserIds": []
+  }
 }
 ```
+
+`TelegramBot:AdminUserId` — Telegram ID администратора. Setup заполняет его сам: просит написать боту и подтвердить имя. При запуске из исходников впишите вручную; Server переносит значение в БД при старте. Без него администратором становится первый, кто задал рабочую папку.
+
+`TelegramBot:AllowedUserIds` — Telegram ID тех, кому доступен бот, например `[123456789, 987654321]`. Пустой список — бот доступен всем, администратор проходит всегда. Чужому пользователю бот отвечает его ID. После изменения перезапустите Server. Держите ключ на отдельной строке от `Token`: Setup переписывает строку с токеном целиком.
 
 **Worker** — та же строка Postgres. `FileSystem:TaskDirectory` необязателен (default — `%USERPROFILE%\Documents\TelegramBot\TaskDirectory`).
 
@@ -75,7 +82,7 @@ CI: неподписанный Setup — `dotnet build Installer\Installer.build
 
 Для auto-merge в настройках репозитория включите `Allow auto-merge` и защитите `master`: обязательная проверка GitHub Actions `build` и разрешение всех обсуждений. Workflow включает auto-merge только для PR владельца из этого репозитория; при отсутствии обязательной проверки `build` он завершится ошибкой.
 
-При неуспешном CI для такого PR Codex может подготовить одно исправление и отправить его в исходную ветку. Добавьте в GitHub Actions secrets `OPENAI_API_KEY` и `AUTOFIX_GITHUB_TOKEN`: последний — отдельный fine-grained GitHub token с доступом только к этому репозиторию и правами Contents: read and write и Administration: read (для проверки защиты ветки). Push через этот токен повторно запускает CI. PR из fork, draft и повторные неудачи после автоматического исправления не обрабатываются; замечания review автоматически не исправляются. Для Codex нужен доступ к OpenAI API с доступным балансом.
+При неуспешном CI для такого PR Codex может подготовить одно исправление и отправить его в исходную ветку. Добавьте в GitHub Actions secrets `OPENAI_API_KEY` и `AUTOFIX_GITHUB_TOKEN`: последний — отдельный fine-grained GitHub token с доступом только к этому репозиторию и правами Contents: read and write и Administration: read (для проверки защиты ветки). Перед push workflow отключает auto-merge: PR с автоматическим исправлением сливается вручную. Push через этот токен повторно запускает CI. PR из fork, draft и повторные неудачи после автоматического исправления не обрабатываются; замечания review автоматически не исправляются. Для Codex нужен доступ к OpenAI API с доступным балансом.
 
 ### Смена рабочей папки
 

@@ -92,7 +92,8 @@ jobs:
     if: needs.generate.outputs.eligible == 'true' && needs.generate.outputs.has_patch == 'true'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -102,6 +103,18 @@ jobs:
         with:
           name: codex-ci-patch
           path: ${{ runner.temp }}
+      # Before the push: a fix that only compiles must not merge itself.
+      - name: Disable auto-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          numbers=$(gh pr list --repo "$REPOSITORY" --head "$HEAD_BRANCH" --base master --state open --json number,autoMergeRequest --jq '.[] | select(.autoMergeRequest != null) | .number')
+          for number in $numbers; do
+            gh pr merge "$number" --repo "$REPOSITORY" --disable-auto
+          done
       - name: Apply and push the fix
         env:
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}

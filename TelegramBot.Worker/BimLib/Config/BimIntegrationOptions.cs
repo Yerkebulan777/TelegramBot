@@ -1,6 +1,6 @@
 namespace TelegramBot.BimLib.Config;
 
-/// <summary>Диапазон поддерживаемых версий Revit и Navisworks.</summary>
+/// <summary>Диапазон поддерживаемых версий Revit.</summary>
 public sealed class BimIntegrationOptions
 {
     public const string SectionName = "BimIntegration";

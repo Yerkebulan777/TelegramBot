@@ -22,6 +22,15 @@ internal static partial class SqlQueries
             VALUES ('root_path_admin_user_id', @UserId::TEXT, @UserId)
             ON CONFLICT (SettingKey) DO NOTHING;";
 
+        // ID из конфигурации (Setup) главнее того, что уже записан.
+        internal const string UpsertRootPathAdministratorUserId = @"
+            INSERT INTO RuntimeSettings (SettingKey, SettingValue, UpdatedByUserId)
+            VALUES ('root_path_admin_user_id', @UserId::TEXT, @UserId)
+            ON CONFLICT (SettingKey) DO UPDATE
+            SET SettingValue = EXCLUDED.SettingValue,
+                UpdatedByUserId = EXCLUDED.UpdatedByUserId,
+                UpdatedAt = NOW();";
+
         internal const string UpsertRootPath = @"
             INSERT INTO RuntimeSettings (SettingKey, SettingValue, UpdatedByUserId)
             VALUES ('root_path', @RootPath, @UpdatedByUserId)

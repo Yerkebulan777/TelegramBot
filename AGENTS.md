@@ -57,7 +57,7 @@ Handlers: `FileSelection`, `CommandToggle`, `CommandSelection`, `SessionManageme
 | Группа | Коды |
 |---|---|
 | Export | `PDF`, `DWG`, `NWC`, `DATA`, `IFC`, `VRPACK` (FBX в `10_VRPACK`) |
-| Automation | `CLASHREP` (FileConvert; planned Navisworks AddIn), `RESAVE`, `MERGEDWG` (AutoCAD + AutoBIMFusion) |
+| Automation | `RESAVE`, `MERGEDWG` (AutoCAD + AutoBIMFusion) |
 
 `/ask` — вопросы по DATA-экспорту: `SlashCommandService` (флоу `AskFlow`), лимит/реестр в `AskQuestions` (`AskDataService`, advisory `AskQuestion`), ответы через `LlmClient` (секция `Llm` в `appsettings.Local.json`).
 

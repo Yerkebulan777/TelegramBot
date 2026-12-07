@@ -53,6 +53,7 @@ internal static partial class SqlQueries
             ORDER BY s.SessionId LIMIT 100;";
 
         // Unique index on session_completed blocks a second INSERT; revive failed rows instead.
+        // Attempts cap: a user who blocked the bot must not be retried forever.
         internal const string RequeueFailedCompletions = @"
             UPDATE NotificationOutbox n
             SET Status = 'pending',
@@ -63,6 +64,7 @@ internal static partial class SqlQueries
             WHERE n.SessionId = s.SessionId
               AND n.EventType = 'session_completed'
               AND n.Status = 'failed'
+              AND n.Attempts < 20
               AND n.UpdatedAt < NOW() - INTERVAL '15 minutes'
               AND s.Status != 'Deleted'
               AND EXISTS (SELECT 1 FROM Commands c WHERE c.SessionId = s.SessionId AND c.Status IN ('Done', 'Failed'))

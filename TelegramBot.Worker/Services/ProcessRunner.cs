@@ -100,7 +100,7 @@ public sealed class ProcessRunner(
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
                 // Timeout — не shutdown
-                removeArtifacts = await HandleTimeoutAsync(cmd, process, sw);
+                removeArtifacts = await HandleTimeoutAsync(cmd, process, handoff, sw, ct);
                 return;
             }
             catch (OperationCanceledException)
@@ -198,7 +198,7 @@ public sealed class ProcessRunner(
     }
 
     /// <summary>
-    /// Обрабатывает таймаут процесса: убивает процесс, записывает Failed.
+    /// Обрабатывает таймаут процесса: убивает процесс; сохранённый успех плагина → Done, иначе Failed.
     /// </summary>
     /// <remarks>
     /// Таймаут intentionally идёт в Failed напрямую, минуя классификатор и retry-механизм
@@ -208,7 +208,8 @@ public sealed class ProcessRunner(
     /// но стоимость retry непропорциональна выгоде. Если потребуется retry-семантика для таймаута —
     /// пускать эту ветку через HandleFailureAsync (isPermanent: false).
     /// </remarks>
-    private async Task<bool> HandleTimeoutAsync(PendingCommand cmd, Process? process, Stopwatch sw)
+    private async Task<bool> HandleTimeoutAsync(
+        PendingCommand cmd, Process? process, CommandHandoff.Attempt handoff, Stopwatch sw, CancellationToken ct)
     {
         sw.Stop();
 
@@ -217,6 +218,14 @@ public sealed class ProcessRunner(
             logger.LogWarning("Kill timeout: id={Id}, corr={CorrelationId}, pid={Pid}, elapsed={Elapsed:F1}s",
                 cmd.CommandId, cmd.CorrelationId, process.Id, sw.Elapsed.TotalSeconds);
             _ = await ProcessKillHelper.KillAsync(process, TimeSpan.FromSeconds(PerProcessKillTimeoutSeconds), logger, cmd.CommandId);
+        }
+
+        // Плагин мог записать успех и зависнуть на закрытии. Без process ответ не от этого запуска.
+        if (process is not null && await handoff.ReadResultAsync(null, sw, ct) is { IsSuccess: true } saved)
+        {
+            logger.LogWarning("Timeout after success, result applied: id={CommandId}, corr={CorrelationId}",
+                cmd.CommandId, cmd.CorrelationId);
+            return await ApplyCommandResultAsync(cmd, saved, sw);
         }
 
         logger.LogError("Timeout: id={CommandId}, cmd={Cmd}, corr={CorrelationId}, to={Timeout}m, elapsed={Elapsed:F1}s",

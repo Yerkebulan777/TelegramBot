@@ -26,8 +26,6 @@ public static class CallbackPrefixes
     /// <summary>Выгрузка модели в FBX для VR-движков.</summary>
     public const string Vrpack = "VRPACK:";
 
-    /// <summary>Выбор файла CLASHREP (сейчас FileConvert.exe; planned — Navisworks AddIn).</summary>
-    public const string ClashRep = "CLASHREP:";
 
     /// <summary>Пересохранение RVT с аудитом и отсоединением от центральной модели.</summary>
     public const string Resave = "RESAVE:";

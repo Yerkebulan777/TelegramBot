@@ -103,6 +103,13 @@ public sealed class DatabaseInitializerService(
                 _ = await conn.ExecuteAsync(SqlQueries.RuntimeSettings.SeedRootPath, new { RootPath = legacyRootPath }, tx);
             }
 
+            // Есть только в конфигурации Server.
+            if (long.TryParse(configuration["TelegramBot:AdminUserId"], out var adminUserId) && adminUserId > 0)
+            {
+                _ = await conn.ExecuteAsync(
+                    SqlQueries.RuntimeSettings.UpsertRootPathAdministratorUserId, new { UserId = adminUserId }, tx);
+            }
+
             await tx.CommitAsync(ct);
         }
         catch (Exception ex)

@@ -1,4 +1,6 @@
+using Microsoft.Extensions.Options;
 using Telegram.Bot.Types;
+using TelegramBot.Core.Config;
 using TelegramBot.Core.Constants;
 using TelegramBot.Core.Helpers;
 using TelegramBot.Core.Models;
@@ -13,6 +15,8 @@ public sealed class CommandAppService(
     SessionManager sessionManager,
     MessageTrackingService messageTrackingService,
     RateLimiter rateLimiter,
+    IOptions<BotOptions> botOptions,
+    RootPathProvider rootPathProvider,
     ILogger<CommandAppService> logger)
 {
     private const string AnonymousProfileMessage =
@@ -123,7 +127,7 @@ public sealed class CommandAppService(
         }
     }
 
-    /// <summary>Общие входные гейты для сообщений и коллбэков: rate limit, затем анонимность.</summary>
+    /// <summary>Общие входные гейты для сообщений и коллбэков: rate limit, список доступа, анонимность.</summary>
     private async Task<bool> TryAdmitAsync(long userId, string? username)
     {
         if (!rateLimiter.IsAllowed(userId, out var shouldNotify))
@@ -135,6 +139,18 @@ public sealed class CommandAppService(
                         "⚠️ Слишком много запросов. Пожалуйста, подождите немного."),
                     sessionManager.GetOrCreateSession(userId), TrackedMessageKinds.Temporary);
             }
+            return false;
+        }
+
+        var allowedUserIds = botOptions.Value.AllowedUserIds;
+        if (allowedUserIds.Length > 0 && !allowedUserIds.Contains(userId)
+            && !await rootPathProvider.IsAdministratorAsync(userId))
+        {
+            logger.LogWarning("User not in allow list: {UserId}", userId);
+            _ = await messageTrackingService.TrackAsync(
+                outputService.SendMessageAsync(userId,
+                    $"Нет доступа. Ваш Telegram ID: {userId} — передайте его администратору."),
+                sessionManager.GetOrCreateSession(userId), TrackedMessageKinds.Temporary);
             return false;
         }
 

@@ -48,15 +48,15 @@ internal static partial class SqlQueries
                    OR (@Filter = 'FAILED' AND COALESCE(stats.FailedCount, 0) > 0))
             ORDER BY s.CreatedAt DESC;";
 
+        // Удалённые задания тоже считаются: иначе удаление в /status возвращает лимит.
         internal const string CountQueuedFilesByUserSince = @"
             SELECT COALESCE(SUM(FilesAmount), 0)::int
             FROM Sessions
             WHERE UserId = @UserId
-              AND Status != 'Deleted'
               AND CreatedAt >= @SinceUtc;";
 
         internal const string GetStatus = @"
-            SELECT s.Status, s.ProjectName, s.CreatedAt
+            SELECT s.ProjectName, s.CreatedAt
             FROM Sessions s
             WHERE s.SessionId = @SessionId
               AND s.UserId = @UserId
@@ -159,7 +159,7 @@ internal static partial class SqlQueries
                   AND s.CreatedAt < @CutoffUtc
                   AND NOT EXISTS (
                       SELECT 1 FROM NotificationOutbox n WHERE n.SessionId = s.SessionId
-                        AND n.EventType = 'session_completed' AND n.Status != 'sent'
+                        AND n.EventType = 'session_completed' AND n.Status IN ('pending', 'processing')
                   )
                   AND NOT EXISTS (
                       SELECT 1
