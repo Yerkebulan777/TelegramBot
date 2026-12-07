@@ -46,7 +46,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
         {
             SelectionFlow.Level.Files => BuildFilesKeyboard(session, path),
             SelectionFlow.Level.Sections => BuildSectionKeyboard(session, path),
-            _ => BuildProjectKeyboard(session, path)
+            _ => BuildProjectKeyboard(path)
         };
     }
 
@@ -77,7 +77,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
         return candidates.FirstOrDefault(c => string.Equals(CreateSelectionToken(c), callbackArgument, StringComparison.OrdinalIgnoreCase));
     }
 
-    private InlineKeyboardMarkup BuildProjectKeyboard(UserSession session, string path)
+    public InlineKeyboardMarkup BuildProjectKeyboard(string path, string callbackPrefix = CallbackPrefixes.OpenFolder)
     {
         var folders = GetProjectFolders(path);
         var buttons = new List<List<InlineKeyboardButton>>(folders.Count);
@@ -85,7 +85,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
         foreach (var dir in folders)
         {
             var label = $"📁 {FormatProjectButtonName(Path.GetFileName(dir))}";
-            buttons.Add([InlineKeyboardButton.WithCallbackData(label, $"{CallbackPrefixes.OpenFolder}{CreateSelectionToken(dir)}")]);
+            buttons.Add([InlineKeyboardButton.WithCallbackData(label, $"{callbackPrefix}{CreateSelectionToken(dir)}")]);
         }
 
         return new InlineKeyboardMarkup(buttons);

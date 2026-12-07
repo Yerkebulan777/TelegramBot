@@ -14,7 +14,8 @@ dotnet build TelegramBot.slnx
 
 - 5 проектов net10.0: Core ← Data; Server/Worker/RootPathSetup → Core+Data. Server и RootPathSetup — `net10.0-windows`.
 - Windows-only; PostgreSQL 18; Dapper/Npgsql; soft-delete (`Deleted`), кроме `TrackedMessages`; `/status`/delete по `UserId`, `processing` не удалять
-- DI — singleton; handlers через `CallbackHandlerBase` (5 шт., включая `RootPath`)
+- DI — singleton; handlers через `CallbackHandlerBase` (6 шт., включая `RootPath` и `ProjectCleanup`)
+- «Очистка проекта» удаляет навсегда: только админ, предпросмотр, белый список папок; `*.bat` и служебные — во всех доступных папках, старые `*.nwc` — везде, кроме защищённых (ADR-015)
 - Outbox уведомлений — polling 3 с; cleanup по `DeleteAfter`/`NextDeleteAttemptAt`; completion защищён; ack+tracking атомарно (at-least-once, дубль при crash между Telegram и `MarkSent`)
 - Worker: poll 1 с, partition scheduling, `ProcessLaunchGate` ≥ 15 с (Revit и AutoCAD независимо, lock ids в `AdvisoryLockIds`); `CommandPersistenceException` ≠ BIM-ошибка; очередь и cleanup ждут `SchemaReadyGate`
 - Revit: `REVITBIMFUSION_TASK_FILE`; `RequiresRevit`: PDF, DWG, NWC, DATA, IFC, RESAVE

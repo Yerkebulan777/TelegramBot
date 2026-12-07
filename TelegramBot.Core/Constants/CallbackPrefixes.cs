@@ -35,6 +35,12 @@ public static class CallbackPrefixes
     /// <summary>Сборка общего DWG через AutoCAD (MERGEDWG_BATCH) по папке экспорта выбранного RVT.</summary>
     public const string MergeDwg = "MERGEDWG:";
 
+    /// <summary>Очистка проекта: без аргумента — список проектов, с токеном проекта — предпросмотр.</summary>
+    public const string Cleanup = "CLEANUP:";
+
+    /// <summary>Подтверждение удаления при очистке проекта. Аргумент — «токен проекта:отпечаток списка».</summary>
+    public const string CleanupConfirm = "CLEANUPGO:";
+
     /// <summary>Применение выбранных команд.</summary>
     public const string ApplyCommands = "APPLYCOMMANDS:";
 

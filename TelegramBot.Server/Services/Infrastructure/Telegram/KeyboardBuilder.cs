@@ -23,7 +23,8 @@ public class KeyboardBuilder(FileSystemBrowser fileNavigationService)
 
     public InlineKeyboardMarkup GetCommandKeyboard(CommandGroup group, UserSession session)
     {
-        return BuildSelectableCommandsKeyboard(session, CommandCatalog.GetByGroup(group));
+        return BuildSelectableCommandsKeyboard(
+            session, CommandCatalog.GetByGroup(group), session.CanCleanup && group == CommandGroup.Automation);
     }
 
     public InlineKeyboardMarkup GetRootPathKeyboard(Guid? pendingChangeId = null)
@@ -234,7 +235,7 @@ public class KeyboardBuilder(FileSystemBrowser fileNavigationService)
     }
 
     private static InlineKeyboardMarkup BuildSelectableCommandsKeyboard(
-        UserSession session, IEnumerable<CommandDefinition> commandOptions)
+        UserSession session, IEnumerable<CommandDefinition> commandOptions, bool offerCleanup)
     {
         var buttons = commandOptions
             .Select(option =>
@@ -247,6 +248,12 @@ public class KeyboardBuilder(FileSystemBrowser fileNavigationService)
                 };
             })
             .ToList();
+
+        // Очистка работает с проектом, а не с файлами, поэтому не сочетается с другими командами.
+        if (offerCleanup && session.Selection.PendingCommands.Count == 0)
+        {
+            buttons.Add([InlineKeyboardButton.WithCallbackData("🧹 Очистка проекта", CallbackPrefixes.Cleanup)]);
+        }
 
         buttons.Add(
         [

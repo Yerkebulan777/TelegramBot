@@ -58,6 +58,7 @@ public static class DependencyInjectionExtensions
         _ = services.AddSingleton<CallbackHandlerBase, SessionManagementHandler>();
         _ = services.AddSingleton<CallbackHandlerBase, CommandSelectionHandler>();
         _ = services.AddSingleton<CallbackHandlerBase, RootPathHandler>();
+        _ = services.AddSingleton<CallbackHandlerBase, ProjectCleanupHandler>();
         _ = services.AddSingleton<CallbackDispatcher>();
 
         _ = services.AddSingleton<CommandAppService>();

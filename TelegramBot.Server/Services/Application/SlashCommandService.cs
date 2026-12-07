@@ -284,6 +284,7 @@ public sealed class SlashCommandService(
         }
 
         session.Reset(rootPath);
+        session.CanCleanup = await rootPathProvider.IsAdministratorAsync(userId, cancellationToken);
 
         var commandKeyboard = keyboardBuilder.GetCommandKeyboard(commandGroup, session);
 

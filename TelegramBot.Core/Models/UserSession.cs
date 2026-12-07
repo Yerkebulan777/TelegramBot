@@ -26,6 +26,9 @@ public class UserSession
     public string RootPath { get; private set; } = string.Empty;
     public bool AwaitingRootPath { get; set; }
 
+    /// <summary>Пользователь — администратор корня и может запускать «Очистку проекта».</summary>
+    public bool CanCleanup { get; set; }
+
     /// <summary>Активный поток /ask (выбор модели с DATA-экспортом и ввод вопроса).</summary>
     public AskFlow Ask { get; } = new();
 
@@ -49,6 +52,7 @@ public class UserSession
         RerunSelection = null;
         RerunCommandIds.Clear();
         AwaitingRootPath = false;
+        CanCleanup = false;
         Ask.End();
     }
 }

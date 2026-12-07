@@ -56,6 +56,20 @@ public sealed class RootPathProvider(
         }
     }
 
+    /// <summary>Строже CanConfigure: пока администратор не назначен, ответ — нет.</summary>
+    public async Task<bool> IsAdministratorAsync(long userId, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await GetRootPathAdministratorUserIdAsync(cancellationToken) == userId;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Root path administrator unavailable; refusing admin action");
+            return false;
+        }
+    }
+
     public async Task<RootPathUpdateResult> SetRootPathAsync(string rootPath, long updatedByUserId, CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken);

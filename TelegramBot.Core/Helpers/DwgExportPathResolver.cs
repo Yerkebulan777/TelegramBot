@@ -7,7 +7,7 @@ namespace TelegramBot.Core.Helpers;
 /// </summary>
 public static class DwgExportPathResolver
 {
-    private const string DwgExportFolderName = "02_DWG";
+    public const string DwgExportFolderName = "02_DWG";
     private const string RvtContainerSuffix = "_RVT";
 
     private static readonly string[] SectionSearchKeys =

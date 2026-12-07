@@ -50,7 +50,9 @@ Telegram SDK → Channel (200) → Parallel.ForEachAsync (max 10)
 
 Разные пользователи параллельно, один — последовательно. Без access check: `/start`, `REQACCESS:`, `APPROVEUSER:`, `REJECTUSER:`.
 
-Handlers: `FileSelection`, `CommandToggle`, `CommandSelection`, `SessionManagement`, `RootPath`. Prefixes — `CallbackPrefixes`.
+Handlers: `FileSelection`, `CommandToggle`, `CommandSelection`, `SessionManagement`, `RootPath`, `ProjectCleanup`. Prefixes — `CallbackPrefixes`.
+
+«Очистка проекта» (кнопка в `/automation`, только администратор) выполняется в Server, без очереди; правила — `ProjectCleanup` и ADR-015.
 
 | Группа | Коды |
 |---|---|

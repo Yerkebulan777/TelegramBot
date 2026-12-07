@@ -38,6 +38,20 @@ public class TelegramOutputService(
         }, userId, cancellationToken);
     }
 
+    public async Task<Message?> SendDocumentAsync(
+        long userId, byte[] content, string fileName, CancellationToken cancellationToken = default)
+    {
+        return await ExecuteWithRetryAsync(async () =>
+        {
+            // Поток на каждую попытку: после неудачной отправки он уже прочитан.
+            using var stream = new MemoryStream(content);
+            return await botClient.SendDocument(
+                chatId: new ChatId(userId),
+                document: InputFile.FromStream(stream, fileName),
+                cancellationToken: cancellationToken);
+        }, userId, cancellationToken);
+    }
+
     private async Task<bool> TryDeleteMessageAsync(long chatId, int messageId, CancellationToken cancellationToken)
     {
         try
