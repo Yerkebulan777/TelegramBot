@@ -1,70 +1,42 @@
-using System.Globalization;
 using System.Text.RegularExpressions;
 
 namespace TelegramBot.Server.Helpers;
 
-/// <summary>Удаление похожих RVT-файлов внутри одного уровня папки.</summary>
+/// <summary>
+/// Скрывает копии RVT-файлов: то же имя или имя оригинала с номером копии — «(1)», «(3)».
+/// Другие окончания («_ГЭ», «_И», «_Р+3») — самостоятельные модели.
+/// </summary>
 public static partial class RevitFileDeduplicator
 {
-    [GeneratedRegex(@"\d{2,}")]
-    private static partial Regex RvtNumberPattern();
+    [GeneratedRegex(@"^( ?\(\d+\))*$")]
+    private static partial Regex CopyTailPattern();
 
-    private const int _prefixLength = 15;
-    private const int _nameLengthTolerance = 5;
-
+    /// <summary>Порядок входного списка сохраняется; из копий остаётся самое короткое имя.</summary>
     public static List<string> Deduplicate(IReadOnlyCollection<string> files)
     {
-        return [.. files
-            .Select(static path => (Path: path, Name: Path.GetFileNameWithoutExtension(path)))
-            .GroupBy(static file => GetPrefix(file.Name), StringComparer.OrdinalIgnoreCase)
-            .SelectMany(KeepFirstBySimilarNumber)];
-    }
+        var originals = new List<string>();
+        var kept = new HashSet<string>();
 
-    private static string GetPrefix(string name)
-    {
-        return name.Length > _prefixLength ? name[.._prefixLength] : name;
-    }
-
-    private static IEnumerable<string> KeepFirstBySimilarNumber(IEnumerable<(string Path, string Name)> files)
-    {
-        var accepted = new List<(int NameLength, HashSet<long> Numbers)>();
-
-        foreach (var file in files
-            .OrderBy(static file => file.Name.Length)
-            .ThenBy(static file => file.Path, StringComparer.Ordinal))
+        foreach (var path in files
+            .OrderBy(static path => Path.GetFileNameWithoutExtension(path).Length)
+            .ThenBy(static path => path, StringComparer.Ordinal))
         {
-            var numbers = ExtractNumbers(file.Name);
-            if (numbers.Count > 0
-                && accepted.Any(known => Math.Abs(known.NameLength - file.Name.Length) <= _nameLengthTolerance
-                    && known.Numbers.Overlaps(numbers)))
+            var name = Path.GetFileNameWithoutExtension(path);
+            if (originals.Any(original => IsCopy(name, original)))
             {
                 continue;
             }
 
-            yield return file.Path;
-
-            if (numbers.Count > 0)
-            {
-                accepted.Add((file.Name.Length, numbers));
-            }
+            originals.Add(name);
+            kept.Add(path);
         }
+
+        return [.. files.Where(kept.Contains)];
     }
 
-    private static HashSet<long> ExtractNumbers(string name)
+    private static bool IsCopy(string name, string original)
     {
-        var result = new HashSet<long>();
-        foreach (var match in RvtNumberPattern().EnumerateMatches(name))
-        {
-            if (long.TryParse(
-                name.AsSpan(match.Index, match.Length),
-                NumberStyles.None,
-                CultureInfo.InvariantCulture,
-                out var value))
-            {
-                result.Add(value);
-            }
-        }
-
-        return result;
+        return name.StartsWith(original, StringComparison.OrdinalIgnoreCase)
+            && CopyTailPattern().IsMatch(name.AsSpan(original.Length));
     }
 }

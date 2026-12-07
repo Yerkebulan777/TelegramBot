@@ -12,7 +12,8 @@ public sealed class CommandSubmissionService(
     IOptions<RateLimitOptions> rateLimitOptions)
 {
     internal sealed record SelectionResult(
-        SessionCreateResult Session, string CorrelationId, int RequestedFileCount, IReadOnlyList<string> QueuedFiles);
+        SessionCreateResult Session, string CorrelationId, int RequestedFileCount, IReadOnlyList<string> QueuedFiles,
+        IReadOnlyList<string> MissingFiles);
 
     internal abstract record RerunResult
     {
@@ -41,7 +42,7 @@ public sealed class CommandSubmissionService(
             queuedFiles = files.Where(file => selection.Commands.Any(command => !skipped.Contains((command, file)))).ToArray();
         }
 
-        return new SelectionResult(session, correlationId, files.Count, queuedFiles);
+        return new SelectionResult(session, correlationId, files.Count, queuedFiles, selection.Files.Except(files).ToArray());
     }
 
     internal async Task<RerunResult> SubmitRerunAsync(

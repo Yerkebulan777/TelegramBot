@@ -44,6 +44,7 @@ public sealed class CommandPreparer(
 
         if (!ValidateFilePath(cmd, commandCfg))
         {
+            ThrowIfRootUnreachable(cmd);
             logger.LogWarning("Cmd fail: id={Id}, corr={CorrelationId}, cmd={Cmd}, reason=invalid_file",
                 cmd.CommandId, cmd.CorrelationId, cmd.CommandText);
             return Task.FromResult(CommandPreparationResult.Failed($"File validation failed for path: {cmd.FilePath}"));
@@ -57,6 +58,7 @@ public sealed class CommandPreparer(
         var (resolvedPath, resolutionError) = ResolveExecutablePath(cmd, commandCfg.ExecutablePath, cmd.CommandText, ct);
         if (resolvedPath == null)
         {
+            ThrowIfRootUnreachable(cmd);
             logger.LogWarning("Cmd fail: id={Id}, corr={CorrelationId}, cmd={Cmd}, reason=exe_not_found, err={Error}",
                 cmd.CommandId, cmd.CorrelationId, cmd.CommandText, resolutionError);
             return Task.FromResult(CommandPreparationResult.Failed(
@@ -65,6 +67,22 @@ public sealed class CommandPreparer(
 
         return Task.FromResult(CommandPreparationResult.Ready(
             commandCfg.WithResolved(resolvedPath, commandCfg.ArgumentsTemplate)));
+    }
+
+    // При обрыве сети File.Exists и чтение версии молча дают «нет файла»: это retry, а не permanent fail.
+    // В тексте не должно быть фраз из ProcessRunner.PermanentFailurePatterns.
+    private void ThrowIfRootUnreachable(PendingCommand cmd)
+    {
+        var rootPath = GetRootPath(cmd);
+        if (!string.IsNullOrWhiteSpace(rootPath) && !Directory.Exists(rootPath))
+        {
+            throw new IOException("Сетевая папка проекта недоступна.");
+        }
+    }
+
+    private string? GetRootPath(PendingCommand cmd)
+    {
+        return string.IsNullOrWhiteSpace(cmd.RootPath) ? _fileSystemOptions.RootPath : cmd.RootPath;
     }
 
     /// <summary>Валидация FilePath: существование файла, расширение, path traversal.</summary>
@@ -87,9 +105,7 @@ public sealed class CommandPreparer(
                 return false;
             }
 
-            var rootPath = string.IsNullOrWhiteSpace(cmd.RootPath)
-                ? _fileSystemOptions.RootPath
-                : cmd.RootPath;
+            var rootPath = GetRootPath(cmd);
             if (!string.IsNullOrWhiteSpace(rootPath) && !FileSystemOptions.IsPathWithinRoot(rootPath, fullPath))
             {
                 logger.LogWarning("Validation: path outside root '{File}' ({Id}), root='{Root}'",

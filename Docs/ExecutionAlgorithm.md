@@ -63,7 +63,7 @@ stdout/stderr: 64 KiB capture. После `WaitForExitAsync` sync `WaitForExit` 
 
 ## 5. Retry
 
-Permanent: plugin failed/cancelled (кроме open-retry выше), schema/invalid XML, битый MERGEDWG JSON, permanent exit codes, missing/invalid file or path, unsupported command, timeout. ACL/UNC/`UnauthorizedAccessException` / access denied — transient, как retry policy.  
+Permanent: plugin failed/cancelled (кроме open-retry выше), schema/invalid XML, битый MERGEDWG JSON, permanent exit codes, missing/invalid file or path, unsupported command, timeout. ACL/UNC/`UnauthorizedAccessException` / access denied — transient, как retry policy. Сбой подготовки при недоступной корневой папке (обрыв сети) — тоже transient, а не missing file.  
 Transient: `RetryDelayBaseSeconds × 2^RetryCount + jitter`; после `MaxRetries` → `Failed`. Следующий poll подбирает по `NextRetryAt`.  
 Между попытками команда в `pending` с будущим `NextRetryAt`, `StartedAt` очищен, процесса нет. При defaults (60 с, 5 попыток) пауз суммарно ≈ 31 мин; в сообщении о пропущенных дублях такая команда показана как «ожидает запуска».  
 `ScheduleRetry` и terminal `UpdateStatus` — только `Status='processing'` и `Lease` claim'а; иначе no-op.
@@ -81,7 +81,7 @@ Terminal transition и lease-Failed — один session advisory lock: стат
 - Lease recovery → pending или Failed + outbox  
 - Process monitor + DialogDismisser (kill только через ProcessRunner; заголовок «Revit» не матчится как произвольный диалог)  
 - Soft-delete сессий старше `CompletedSessionRetentionDays`, пока есть `session_completed` не в `sent` (requeue failed outbox ждёт 15 мин и требует `s.Status != 'Deleted'`)
-- История `/status`: 15 последних команд на пользователя. Более старые `Done`/`Failed` помечаются `Deleted` в той же транзакции, что и загрузка списка, и тем же циклом cleanup; пустая после этого сессия тоже `Deleted`, её tracked-сообщения получают `DeleteAfter=NOW`. `pending`/`processing` и сессия с `session_completed` не в `sent` не трогаются  
+- История `/status`: 15 последних команд на пользователя. Более старые `Done`/`Failed` помечаются `Deleted` в той же транзакции, что и загрузка списка, и тем же циклом cleanup; пустая после этого сессия тоже `Deleted`, её tracked-сообщения получают `DeleteAfter=NOW`. Сессия, где есть `pending`/`processing`, и сессия с `session_completed` не в `sent` не обрезаются совсем — итоговый отчёт видит все файлы  
 - Telegram cleanup: Kind (interface/temporary/completion/job_status); interactive ставит `DeleteAfter=NOW` для устаревшего UI, кроме `completion`; итог сессии (успех и ошибка) пишется как `temporary` и снимается следующим сообщением или колбэком, иначе 24 ч; прочий `temporary` — иначе 5 мин; остальной UI — 24 ч; цикл каждую минуту, batch 500, пакеты Telegram до 100; после `MaximumDeletionAgeHours` (47) — удаление только tracking-записи. Soft-delete сессии (вручную и retention) в той же транзакции ставит её tracked-сообщения, включая completion, на `DeleteAfter=NOW` и сразу зовёт Telegram; строка трекинга снимается только после подтверждения. Уже удалённые сессии и доставленные итоги со старым Kind=`completion` догоняются при инициализации схемы  
 - Soft-delete команд и сессий не трогает `processing`; `/status` list/count/details/delete только с `UserId`  
 - Worker shutdown: stop loops → process-tree kill (30 с) → release claimed leases в `pending` (`NextRetryAt` +15 с)  

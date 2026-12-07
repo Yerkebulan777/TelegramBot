@@ -209,13 +209,16 @@ public sealed class SlashCommandService(
             if (created.Status != SessionCreateStatus.Created || created.SessionId is null)
             {
                 logger.LogWarning("Job blocked: {Username} ({UserId}), reason=all_dup_cmds", username, userId);
-                await CancelSelectionAsync(userId, session, cancellationToken, JobMessageFormatter.BuildConflictsMessage(created.SkippedPairs));
+                await CancelSelectionAsync(userId, session, cancellationToken,
+                    JobMessageFormatter.BuildConflictsMessage(created.SkippedPairs)
+                    + JobMessageFormatter.BuildMissingFilesMessage(queued.MissingFiles));
                 return;
             }
 
             var sessionId = created.SessionId.Value;
             var skippedPairs = created.SkippedPairs;
-            var queuedMessage = JobMessageFormatter.BuildJobQueuedMessage(commandNames, projectName, sectionNames, queued.QueuedFiles, skippedPairs);
+            var queuedMessage = JobMessageFormatter.BuildJobQueuedMessage(commandNames, projectName, sectionNames, queued.QueuedFiles, skippedPairs)
+                + JobMessageFormatter.BuildMissingFilesMessage(queued.MissingFiles);
 
             logger.LogInformation(
                 "Job queued: session={SessionId}, corr={CorrelationId}, user={Username} ({UserId}), cmds={CommandCount}, files={FileCount}, skipped={SkippedCount}",

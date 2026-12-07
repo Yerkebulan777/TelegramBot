@@ -266,7 +266,6 @@ public class TelegramOutputService(
                 chatId: userId,
                 text: message,
                 replyMarkup: new ForceReplyMarkup(),
-                parseMode: ParseMode.Markdown,
                 cancellationToken: cancellationToken),
             userId,
             cancellationToken);

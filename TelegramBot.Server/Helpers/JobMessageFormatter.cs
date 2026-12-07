@@ -73,6 +73,29 @@ public static class JobMessageFormatter
         return builder.ToString();
     }
 
+    /// <summary>Предупреждение о выбранных файлах, не прошедших проверку наличия; пусто, если таких нет.</summary>
+    public static string BuildMissingFilesMessage(IReadOnlyList<string> filePaths)
+    {
+        const int maxDetails = 8;
+        if (filePaths.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var builder = new StringBuilder()
+            .AppendLine()
+            .AppendLine($"⚠️ Не добавлено файлов: {filePaths.Count} (не найдены или сеть не ответила)");
+        foreach (var filePath in filePaths.Take(maxDetails))
+        {
+            _ = builder.AppendLine($"• {Path.GetFileName(filePath)}");
+        }
+        if (filePaths.Count > maxDetails)
+        {
+            _ = builder.AppendLine($"Ещё файлов: {filePaths.Count - maxDetails}");
+        }
+        return builder.ToString();
+    }
+
     public static string BuildConflictsMessage(IReadOnlyList<CommandConflict> conflicts)
     {
         const int maxDetails = 8;

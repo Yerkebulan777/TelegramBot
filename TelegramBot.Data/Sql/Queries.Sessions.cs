@@ -87,13 +87,13 @@ internal static partial class SqlQueries
                     AND c.Status = 'processing'
               );";
 
-        // @UserId IS NULL — все пользователи. pending/processing и недоставленный session_completed не трогает.
+        // @UserId IS NULL — все пользователи. Незавершённые задания (в них есть pending/processing)
+        // и задания с недоставленным session_completed не трогает: итоговый отчёт должен видеть все файлы.
         internal const string SoftDeleteExcessCommands = @"
             WITH ranked AS (
                 SELECT
                     c.CommandId,
                     c.SessionId,
-                    c.Status AS CommandStatus,
                     ROW_NUMBER() OVER (
                         PARTITION BY s.UserId
                         ORDER BY c.CreatedAt DESC, c.CommandId DESC
@@ -109,8 +109,13 @@ internal static partial class SqlQueries
             FROM ranked r
             WHERE c.CommandId = r.CommandId
               AND r.rn > @KeepCount
-              AND r.CommandStatus NOT IN ('pending', 'processing')
               AND c.Status NOT IN ('Deleted', 'pending', 'processing')
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM Commands active
+                  WHERE active.SessionId = r.SessionId
+                    AND active.Status IN ('pending', 'processing')
+              )
               AND NOT EXISTS (
                   SELECT 1
                   FROM NotificationOutbox n
