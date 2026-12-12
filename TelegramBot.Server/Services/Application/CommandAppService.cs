@@ -31,6 +31,10 @@ public sealed class CommandAppService(
 
         // Decide admission before tracking performs any database I/O.
         var admitted = await TryAdmitAsync(userId, username);
+        if (!admitted)
+        {
+            return;
+        }
 
         var session = sessionManager.GetOrCreateSession(userId);
 
@@ -41,11 +45,6 @@ public sealed class CommandAppService(
             message.MessageId,
             session,
             message.Date);
-
-        if (!admitted)
-        {
-            return;
-        }
 
         // Stale-session detection: a fresh session (after restart, idle timeout, or first run)
         // is not yet initialized. A slash command initializes it; any other text gets a
@@ -143,7 +142,7 @@ public sealed class CommandAppService(
         }
 
         var allowedUserIds = botOptions.Value.AllowedUserIds;
-        if (allowedUserIds.Length > 0 && !allowedUserIds.Contains(userId)
+        if (!allowedUserIds.Contains(userId)
             && !await rootPathProvider.IsAdministratorAsync(userId))
         {
             logger.LogWarning("User not in allow list: {UserId}", userId);

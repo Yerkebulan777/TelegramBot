@@ -13,7 +13,7 @@ CLI `/command "WORKER" "<task.xml>"` трактовался Revit как отк�
 
 **Статус:** действует
 
-Команды/сессии — `Status='Deleted'`. Физический `DELETE` только для `TrackedMessages`. Retention — `SessionCleanupService`.
+Команды/сессии — `Status='Deleted'`. Физический `DELETE` только для `TrackedMessages`; исключение — purge Deleted-строк старше retention+60 дней в `SessionCleanupService`. Retention — `SessionCleanupService`.
 
 ## ADR-005: Durable notifications (outbox)
 
@@ -31,7 +31,7 @@ CLI `/command "WORKER" "<task.xml>"` трактовался Revit как отк�
 
 **Статус:** действует
 
-`SessionManager` — per-user `SemaphoreSlim`. Разные пользователи — `Parallel.ForEachAsync` (max 10).
+`SessionManager` — per-user `SemaphoreSlim`. Разные пользователи — per-user цепочки в `TelegramBotHostedService` + глобальный лимит 10 одновременно.
 
 ## ADR-008: Concrete classes over interfaces
 

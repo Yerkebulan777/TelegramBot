@@ -21,6 +21,8 @@ public static class MergeDwgBatchProtocol
         PropertyNameCaseInsensitive = true,
     };
 
+    private const int MaxStatusBytes = 256 * 1024;
+
     /// <summary>Аргументы AutoCAD для пакетного прогона скрипта.</summary>
     public static string BuildArguments(string scriptPath) => $"/nologo /b \"{scriptPath}\"";
 
@@ -99,6 +101,11 @@ public static class MergeDwgBatchProtocol
         try
         {
             using var stream = PluginOutputFileRead.Open(statusPath);
+            if (stream.Length > MaxStatusBytes)
+            {
+                return new(StatusReadKind.InvalidJson, null, "MERGEDWG status file is too large");
+            }
+
             var status = JsonSerializer.Deserialize<MergeDwgBatchStatus>(stream, StatusJsonOptions);
 
             return status is null

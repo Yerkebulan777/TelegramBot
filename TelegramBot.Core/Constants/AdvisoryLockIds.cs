@@ -36,4 +36,7 @@ public static class AdvisoryLockIds
 
     /// <summary>2-arg namespace: <c>(AskQuestion, hashtext(UserId))</c> на запись вопроса /ask и пересчёт дневного лимита.</summary>
     public const int AskQuestion = 1_234_574;
+
+    /// <summary>1-arg: единственный Worker на БД (recovery мёртвых PID машинно-локален).</summary>
+    public const int WorkerProcess = 1_234_575;
 }

@@ -110,10 +110,10 @@ public sealed class CommandTaskFileStore(
 
     public void Cleanup(int commandId, string filePath, bool usesMergeDwg)
     {
+        string requestPath;
+        string responsePath;
         try
         {
-            string requestPath;
-            string responsePath;
             if (usesMergeDwg)
             {
                 (requestPath, responsePath) = GetMergeDwgPaths(commandId, filePath);
@@ -122,25 +122,80 @@ public sealed class CommandTaskFileStore(
             {
                 (responsePath, requestPath) = GetPaths(commandId, filePath);
             }
-            var deletedCount = TryDelete(requestPath) + TryDelete(responsePath);
-
-            logger.LogDebug("Temp cleanup: cmdId={CommandId}, deleted={DeletedCount}", commandId, deletedCount);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException)
         {
-            logger.LogDebug(ex, "Temp cleanup fail: cmdId={CommandId}", commandId);
+            logger.LogWarning(ex, "Temp cleanup path resolve fail: cmdId={CommandId}", commandId);
+            return;
+        }
+
+        var deletedCount = DeleteOrMoveAside(requestPath, commandId) + DeleteOrMoveAside(responsePath, commandId);
+        SweepLeftovers(commandId);
+
+        logger.LogDebug("Temp cleanup: cmdId={CommandId}, deleted={DeletedCount}", commandId, deletedCount);
+    }
+
+    // Удаление каждого файла независимо; при сбое уводим ответ в .previous,
+    // чтобы retry не прочитал его как результат текущей попытки.
+    private int DeleteOrMoveAside(string path, int commandId)
+    {
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return 0;
+            }
+
+            File.Delete(path);
+            return 1;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(ex, "Temp cleanup delete failed, moving aside: cmdId={CommandId}, path={Path}", commandId, path);
+            try
+            {
+                File.Move(path, path + ".previous", overwrite: true);
+            }
+            catch (Exception moveEx) when (moveEx is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning(moveEx, "Temp cleanup move aside failed: cmdId={CommandId}, path={Path}", commandId, path);
+            }
+
+            return 0;
         }
     }
 
-    private static int TryDelete(string path)
+    private void SweepLeftovers(int commandId)
     {
-        if (!File.Exists(path))
+        try
         {
-            return 0;
-        }
+            if (!Directory.Exists(_taskDirectory))
+            {
+                return;
+            }
 
-        File.Delete(path);
-        return 1;
+            foreach (var leftover in Directory.EnumerateFiles(_taskDirectory, $"*_{commandId}.*"))
+            {
+                if (!leftover.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)
+                    && !leftover.EndsWith(".bad", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    File.Delete(leftover);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    logger.LogDebug(ex, "Temp cleanup leftover delete fail: {Path}", leftover);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogDebug(ex, "Temp cleanup sweep fail: cmdId={CommandId}", commandId);
+        }
     }
 
     private static string GetProjectName(string filePath)

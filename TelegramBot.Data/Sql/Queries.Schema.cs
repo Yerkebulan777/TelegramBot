@@ -173,7 +173,6 @@ internal static partial class SqlQueries
             CREATE INDEX IF NOT EXISTS idx_commands_status_lease ON Commands(Status, Lease)
                 WHERE Status = 'processing';
             CREATE INDEX IF NOT EXISTS idx_sessions_user_created ON Sessions(UserId, CreatedAt DESC);
-            CREATE INDEX IF NOT EXISTS idx_sessions_correlation_id ON Sessions(CorrelationId);
             CREATE INDEX IF NOT EXISTS idx_commands_pending_priority ON Commands(Status, Priority ASC, CreatedAt ASC, CommandId ASC)
                 WHERE Status = 'pending';
             CREATE INDEX IF NOT EXISTS idx_commands_partition_status ON Commands(Partition, Status);
@@ -187,7 +186,6 @@ internal static partial class SqlQueries
             CREATE INDEX IF NOT EXISTS idx_tracked_messages_session ON TrackedMessages(SessionId);
             CREATE INDEX IF NOT EXISTS idx_tracked_messages_chat ON TrackedMessages(ChatId);
             CREATE INDEX IF NOT EXISTS idx_tracked_messages_created_at ON TrackedMessages(CreatedAt);
-            CREATE INDEX IF NOT EXISTS idx_commands_updated_at ON Commands(UpdatedAt DESC);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_outbox_session_completed
                 ON NotificationOutbox(EventType, SessionId)
                 WHERE EventType = 'session_completed';
@@ -196,7 +194,16 @@ internal static partial class SqlQueries
                 WHERE EventType = 'session_started';
             CREATE INDEX IF NOT EXISTS idx_notification_outbox_pending
                 ON NotificationOutbox(Status, NextAttemptAt, CreatedAt, OutboxId)
-                WHERE Status IN ('pending', 'processing');";
+                WHERE Status IN ('pending', 'processing');
+            CREATE INDEX IF NOT EXISTS idx_sessions_active_created ON Sessions(CreatedAt)
+                WHERE Status != 'Deleted';
+            CREATE INDEX IF NOT EXISTS idx_commands_active_created ON Commands(CreatedAt DESC, CommandId DESC)
+                WHERE Status != 'Deleted';";
+
+        // Индексы, удалённые из CreateIndexes после аудита: ни один запрос их не использует.
+        internal const string DropDeadIndexes = @"
+            DROP INDEX IF EXISTS idx_sessions_correlation_id;
+            DROP INDEX IF EXISTS idx_commands_updated_at;";
 
         // CHECK-constraints на допустимые значения Status. Статусы в коде — смешанного регистра
         // ('pending'/'processing' lowercase, 'Done'/'Failed'/'Deleted' PascalCase), SQL-сравнения строгие —

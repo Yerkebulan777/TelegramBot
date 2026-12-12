@@ -7,7 +7,8 @@ namespace TelegramBot.Worker.Services;
 /// <summary>
 /// Фоновый сервис автоматической очистки завершённых сессий.
 /// Каждый цикл оставляет 15 последних команд на пользователя и помечает как Deleted
-/// сессии старше CompletedSessionRetentionDays дней без pending/processing команд.
+/// сессии старше CompletedSessionRetentionDays дней без pending/processing команд;
+/// старше retention+60 дней удаляет Deleted-строки физически.
 /// Если CompletedSessionRetentionDays &lt;= 0 — очистка по возрасту отключена, лимит истории остаётся.
 /// </summary>
 public sealed class SessionCleanupService(
@@ -69,6 +70,9 @@ public sealed class SessionCleanupService(
                     "Cleaned {Count} inactive sessions <{Cutoff:yyyy-MM-dd} ({RetentionDays}d)",
                     deleted, cutoff, retentionDays);
             }
+
+            var purgeCutoff = DateTime.UtcNow.AddDays(-(retentionDays + 60));
+            _ = await sessionDataService.PurgeDeletedOlderThanAsync(purgeCutoff);
         }
         catch (OperationCanceledException)
         {

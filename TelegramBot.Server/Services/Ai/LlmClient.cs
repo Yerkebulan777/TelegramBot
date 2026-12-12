@@ -13,6 +13,8 @@ namespace TelegramBot.Server.Services.Ai;
 /// </summary>
 public sealed class LlmClient(IOptions<LlmOptions> options, ILogger<LlmClient> logger)
 {
+    private const int MaxResponseChars = 1_000_000;
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly LlmOptions _options = options.Value;
@@ -51,9 +53,8 @@ public sealed class LlmClient(IOptions<LlmOptions> options, ILogger<LlmClient> l
 
                 if (!response.IsSuccessStatusCode)
                 {
-                    string body = Truncate(await response.Content.ReadAsStringAsync(cancellationToken), 300);
-                    logger.LogWarning("LLM call failed: status={Status}, attempt={Attempt}, body={Body}",
-                        (int)response.StatusCode, attempt, body);
+                    logger.LogWarning("LLM call failed: status={Status}, attempt={Attempt}",
+                        (int)response.StatusCode, attempt);
 
                     if ((int)response.StatusCode is 429 or >= 500 && attempt == 1)
                     {
@@ -64,7 +65,7 @@ public sealed class LlmClient(IOptions<LlmOptions> options, ILogger<LlmClient> l
                     throw new InvalidOperationException($"Сервис ИИ недоступен (HTTP {(int)response.StatusCode}).");
                 }
 
-                answer = ParseAnswer(await response.Content.ReadAsStringAsync(cancellationToken));
+                answer = ParseAnswer(await ReadBoundedAsync(response, cancellationToken));
                 break;
             }
             catch (HttpRequestException ex) when (attempt == 1)
@@ -97,6 +98,17 @@ public sealed class LlmClient(IOptions<LlmOptions> options, ILogger<LlmClient> l
         return content.GetString() ?? string.Empty;
     }
 
-    private static string Truncate(string value, int maxLength) =>
-        value.Length <= maxLength ? value : value[..maxLength];
+    private static async Task<string> ReadBoundedAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var reader = new StreamReader(stream);
+        var buffer = new char[MaxResponseChars + 1];
+        var read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken);
+        if (read > MaxResponseChars)
+        {
+            throw new InvalidOperationException("Сервис ИИ вернул слишком большой ответ.");
+        }
+
+        return new string(buffer, 0, read);
+    }
 }

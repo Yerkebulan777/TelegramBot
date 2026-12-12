@@ -29,6 +29,9 @@ public class UserSession
     /// <summary>Пользователь — администратор корня и может запускать «Очистку проекта».</summary>
     public bool CanCleanup { get; set; }
 
+    /// <summary>Когда показан предпросмотр очистки: кнопка удаления живёт 5 минут от этого момента.</summary>
+    public DateTime? CleanupPreviewIssuedAtUtc { get; set; }
+
     /// <summary>Активный поток /ask (выбор модели с DATA-экспортом и ввод вопроса).</summary>
     public AskFlow Ask { get; } = new();
 
@@ -53,6 +56,7 @@ public class UserSession
         RerunCommandIds.Clear();
         AwaitingRootPath = false;
         CanCleanup = false;
+        CleanupPreviewIssuedAtUtc = null;
         Ask.End();
     }
 }

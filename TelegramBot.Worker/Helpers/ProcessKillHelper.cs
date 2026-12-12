@@ -28,9 +28,19 @@ internal static class ProcessKillHelper
         }
         catch (Exception ex)
         {
-            // Процесс мог выйти между HasExited и Kill — это не ошибка
-            logger.LogDebug(ex, "Kill fail (already exited): id={Id}, pid={Pid}", commandId, SafeGetPid(process));
-            return true;
+            // Процесс мог выйти между HasExited и Kill — проверяем, а не верим исключению на слово.
+            bool exited;
+            try { exited = process.HasExited; }
+            catch { exited = false; }
+
+            if (exited)
+            {
+                logger.LogDebug(ex, "Kill fail (already exited): id={Id}, pid={Pid}", commandId, SafeGetPid(process));
+                return true;
+            }
+
+            logger.LogWarning(ex, "Kill failed, process may still be alive: id={Id}, pid={Pid}", commandId, SafeGetPid(process));
+            return false;
         }
 
         using var killCts = CancellationTokenSource.CreateLinkedTokenSource(externalToken);

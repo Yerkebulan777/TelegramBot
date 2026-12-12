@@ -16,33 +16,43 @@ public sealed class OutputCollector(ILogger<OutputCollector> logger)
     /// </summary>
     public void LogOutput(PendingCommand cmd, StringBuilder outputBuilder, StringBuilder errorBuilder, bool outputTruncated, bool errorTruncated)
     {
-        if (outputBuilder.Length > 0 && logger.IsEnabled(LogLevel.Debug))
+        var outputText = Snapshot(outputBuilder);
+        if (outputText.Length > 0 && logger.IsEnabled(LogLevel.Debug))
         {
             var outputInfo = outputTruncated
-                ? $"{TruncateOutput(outputBuilder)} [TRUNCATED: 64KB limit reached]"
-                : TruncateOutput(outputBuilder);
+                ? $"{TruncateOutput(outputText)} [TRUNCATED: 64KB limit reached]"
+                : TruncateOutput(outputText);
 
             logger.LogDebug("stdout: cmd={Cmd}, id={Id}, corr={CorrelationId}, trunc={Truncated}, out={Output}",
                 cmd.CommandText, cmd.CommandId, cmd.CorrelationId, outputTruncated, outputInfo);
         }
 
-        if (errorBuilder.Length > 0)
+        var errorText = Snapshot(errorBuilder);
+        if (errorText.Length > 0)
         {
             var errorInfo = errorTruncated
-                ? $"{TruncateOutput(errorBuilder)} [TRUNCATED: 64KB limit reached]"
-                : TruncateOutput(errorBuilder);
+                ? $"{TruncateOutput(errorText)} [TRUNCATED: 64KB limit reached]"
+                : TruncateOutput(errorText);
 
             logger.LogWarning("stderr: cmd={Cmd}, id={Id}, corr={CorrelationId}, trunc={Truncated}, err={Error}",
                 cmd.CommandText, cmd.CommandId, cmd.CorrelationId, errorTruncated, errorInfo);
         }
     }
 
-    private static string TruncateOutput(StringBuilder builder)
+    private static string Snapshot(StringBuilder builder)
+    {
+        lock (builder)
+        {
+            return builder.ToString();
+        }
+    }
+
+    private static string TruncateOutput(string text)
     {
         const int maxLength = 4096;
-        return builder.Length > maxLength
-            ? builder.ToString(0, maxLength) + $"\n... (truncated for log, total {builder.Length} chars)"
-            : builder.ToString(0, builder.Length);
+        return text.Length > maxLength
+            ? text[..maxLength] + $"\n... (truncated for log, total {text.Length} chars)"
+            : text;
     }
 
     public sealed class ProcessOutputCapture : IDisposable

@@ -15,6 +15,30 @@ public sealed class CommandDataService(
     ILogger<CommandDataService> logger)
     : DataAccessBase(ResolveConnectionString(configuration), logger)
 {
+    /// <summary>Захватывает машинный advisory lock единственного Worker. Успех — открытое соединение, закрытие которого снимает lock.</summary>
+    public async Task<NpgsqlConnection?> TryAcquireWorkerProcessLockAsync(CancellationToken cancellationToken = default)
+    {
+        var conn = await CreateOpenConnectionAsync(cancellationToken);
+        try
+        {
+            var locked = await conn.QuerySingleAsync<bool>(new CommandDefinition(
+                $"SELECT pg_try_advisory_lock({AdvisoryLockIds.WorkerProcess});",
+                cancellationToken: cancellationToken));
+            if (!locked)
+            {
+                await conn.DisposeAsync();
+                return null;
+            }
+
+            return conn;
+        }
+        catch
+        {
+            await conn.DisposeAsync();
+            throw;
+        }
+    }
+
     /// <summary>Забирает pending команды для выполнения.</summary>
     public async Task<IReadOnlyList<PendingCommand>> ClaimPendingCommandsAsync(int limit = 50, int leaseTimeoutMinutes = 5)
     {
@@ -92,8 +116,7 @@ public sealed class CommandDataService(
             try
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                await using var conn = new NpgsqlConnection(ResolveConnectionString(configuration));
-                await conn.OpenAsync(timeout.Token);
+                await using var conn = await CreateOpenConnectionAsync(timeout.Token);
                 await using var transaction = await conn.BeginTransactionAsync(timeout.Token);
 
                 // Lock before the command update. A second simultaneous completion waits here, then

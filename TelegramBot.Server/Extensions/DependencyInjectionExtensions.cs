@@ -45,6 +45,7 @@ public static class DependencyInjectionExtensions
 
         _ = services.AddOptions<LlmOptions>()
             .Bind(configuration.GetSection(LlmOptions.SectionName))
+            .Validate(options => IsValidLlmEndpoint(options.Endpoint), "Llm:Endpoint must be empty or an https URL (http allowed only for loopback)")
             .Validate(options => options.TimeoutSeconds > 0, "Llm:TimeoutSeconds must be greater than 0")
             .Validate(options => options.MaxContextChars > 0, "Llm:MaxContextChars must be greater than 0")
             .Validate(options => options.MaxQuestionsPerUserPerDay >= 0, "Llm:MaxQuestionsPerUserPerDay must be greater than or equal to 0")
@@ -100,5 +101,21 @@ public static class DependencyInjectionExtensions
         _ = services.AddHostedService<TrackedMessageCleanupService>();
 
         return services;
+    }
+
+    private static bool IsValidLlmEndpoint(string? endpoint)
+    {
+        if (string.IsNullOrWhiteSpace(endpoint))
+        {
+            return true;
+        }
+
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        return uri.Scheme == Uri.UriSchemeHttps
+            || (uri.Scheme == Uri.UriSchemeHttp && uri.Host is "localhost" or "127.0.0.1" or "::1");
     }
 }

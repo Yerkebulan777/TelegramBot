@@ -27,10 +27,13 @@ public sealed class ProcessLaunchGate(
 
         await using var connection = new NpgsqlConnection(_connectionString);
         var lockAcquired = false;
+        var lockTimeoutSet = false;
 
         try
         {
             await connection.OpenAsync(ct);
+            await SetLockTimeoutAsync(connection, ct);
+            lockTimeoutSet = true;
             await AcquireLockAsync(connection, advisoryLockId, ct);
             lockAcquired = true;
 
@@ -77,6 +80,15 @@ public sealed class ProcessLaunchGate(
                     logger.LogWarning(ex, "{Product} launch lock release failed: id={CommandId}", product, commandId);
                 }
             }
+
+            if (lockTimeoutSet)
+            {
+                try { await ResetLockTimeoutAsync(connection); }
+                catch (NpgsqlException ex)
+                {
+                    logger.LogWarning(ex, "{Product} launch lock_timeout reset failed: id={CommandId}", product, commandId);
+                }
+            }
         }
     }
 
@@ -108,6 +120,18 @@ public sealed class ProcessLaunchGate(
             "ON CONFLICT (Product) DO UPDATE SET LastLaunchAt = clock_timestamp();", connection);
         _ = command.Parameters.AddWithValue(product);
         _ = await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task SetLockTimeoutAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("SET lock_timeout = '30s';", connection);
+        _ = await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task ResetLockTimeoutAsync(NpgsqlConnection connection)
+    {
+        await using var command = new NpgsqlCommand("SET lock_timeout = '0';", connection);
+        _ = await command.ExecuteNonQueryAsync(CancellationToken.None);
     }
 
     private static async Task AcquireLockAsync(NpgsqlConnection connection, long advisoryLockId, CancellationToken ct)

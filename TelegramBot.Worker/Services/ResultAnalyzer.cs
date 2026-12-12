@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Xml;
 using System.Xml.Serialization;
+using TelegramBot.Core.Config;
 using TelegramBot.Core.Constants;
 using TelegramBot.Core.Helpers;
 using TelegramBot.Core.Models;
@@ -14,6 +15,8 @@ namespace TelegramBot.Worker.Services;
 /// </summary>
 public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<ResultAnalyzer> logger)
 {
+    private const int MaxResultFileBytes = 1024 * 1024;
+
     private static readonly XmlSerializer ResultFileSerializer = new(typeof(ResultFile));
 
     /// <summary>
@@ -35,6 +38,13 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
         {
             try
             {
+                if (new FileInfo(path).Length > MaxResultFileBytes)
+                {
+                    logger.LogWarning("Plugin result file too large: id={CommandId}, bytes={Bytes}", commandId, new FileInfo(path).Length);
+                    RenameToBadFile(path);
+                    return (ResultFileReadStatus.Invalid, null, "Plugin result file exceeds size limit");
+                }
+
                 using (var validationStream = PluginOutputFileRead.Open(path))
                 using (var reader = XmlReader.Create(validationStream))
                 {
@@ -215,15 +225,28 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
     /// <c>outputFiles</c> — одна строка: для DWG папка, для PDF/NWC/IFC/DATA файл (берём его каталог).
     /// RESAVE ничего не экспортирует, поэтому его <c>outputFiles</c> игнорируется.
     /// </summary>
-    private static string? ResolveExportFolder(string commandText, string? outputFiles)
+    private string? ResolveExportFolder(string commandText, string? outputFiles, string? rootPath)
     {
-        if (string.IsNullOrWhiteSpace(outputFiles) || commandText == CommandCodes.Resave)
+        if (string.IsNullOrWhiteSpace(outputFiles)
+            || string.Equals(commandText, CommandCodes.Resave, StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
 
         var path = outputFiles.Trim();
-        return commandText == CommandCodes.Dwg ? path : Path.GetDirectoryName(path);
+        var folder = string.Equals(commandText, CommandCodes.Dwg, StringComparison.OrdinalIgnoreCase)
+            ? path
+            : Path.GetDirectoryName(path);
+
+        if (folder is not null
+            && !string.IsNullOrWhiteSpace(rootPath)
+            && !FileSystemOptions.IsPathWithinRoot(rootPath, folder))
+        {
+            logger.LogWarning("Plugin export folder outside root ignored: folder={Folder}", folder);
+            return null;
+        }
+
+        return folder;
     }
 
     /// <summary>Исход валидного ResultFile без процесса — recovery после сбоя записи БД.</summary>
@@ -247,7 +270,7 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
                     cmd.CommandId, cmd.CorrelationId, warningMessage);
             }
 
-            return CommandResult.Success(warningMessage, exportFolder: ResolveExportFolder(cmd.CommandText, result.OutputFiles));
+            return CommandResult.Success(warningMessage, exportFolder: ResolveExportFolder(cmd.CommandText, result.OutputFiles, cmd.RootPath));
         }
 
         if (result.Status == ResultStatus.Cancelled)

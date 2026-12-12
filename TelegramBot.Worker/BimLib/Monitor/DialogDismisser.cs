@@ -49,6 +49,7 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
         }
 
         var dismissed = false;
+        var hasActionableDialog = false;
 
         foreach (var hwndDlg in dialogs)
         {
@@ -59,6 +60,8 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
                 _logger.LogDebug("Dialog excluded: '{Title}'", info.WindowTitle);
                 continue;
             }
+
+            hasActionableDialog = true;
 
             // Содержимое диалога — единственный способ понять, ЧТО Revit показал
             // (у многих диалогов пустой заголовок, а Debug-уровень обычно выключен).
@@ -96,7 +99,7 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
         {
             _ = _dismissAttempts.TryRemove(commandId, out _);
         }
-        else if (_options.MaxDismissAttempts > 0)
+        else if (hasActionableDialog && _options.MaxDismissAttempts > 0)
         {
             var attempts = _dismissAttempts.AddOrUpdate(commandId, 1, (_, count) => count + 1);
             _logger.LogWarning("Dismiss fail: id={CommandId}, pid={ProcessId} (attempt {Attempts}/{Max})",
@@ -111,7 +114,7 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
                 return true;
             }
         }
-        else
+        else if (hasActionableDialog)
         {
             _logger.LogWarning("Dismiss fail: id={CommandId}, pid={ProcessId} (auto-kill off)", commandId, processId);
         }
@@ -233,6 +236,15 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
 
                 WindowUtil.SendButtonClick(button);
                 WindowUtil.SendButtonCommandClick(hwndDlg, button);
+
+                // PostMessage лишь ставит клик в очередь: клик засчитан, только если диалог реально закрылся.
+                Thread.Sleep(500);
+                if (!HasDialogClosed(hwndDlg))
+                {
+                    _logger.LogDebug("Button click unverified (dialog still present): text='{Text}'", cleanText);
+                    continue;
+                }
+
                 clickedButtonText = cleanText;
                 return true;
             }
@@ -273,6 +285,9 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
         return parts.Count == 0 ? "<empty>" : string.Join(" | ", parts);
     }
 
+    private static bool HasDialogClosed(IntPtr hwndDlg) =>
+        !User32.IsWindowEnabledSafe(hwndDlg) && !User32.IsWindowVisibleSafe(hwndDlg);
+
     /// <summary>
     /// Закрывает диалог через отправку WM_CLOSE и WM_SYSCOMMAND + SC_CLOSE.
     /// Используется как последняя попытка перед запросом kill через ProcessRunner.
@@ -292,7 +307,7 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
             Thread.Sleep(500);
 
             // Если окно всё ещё существует — считаем что не закрылось
-            return !User32.IsWindowEnabledSafe(hwndDlg) && !User32.IsWindowVisibleSafe(hwndDlg);
+            return HasDialogClosed(hwndDlg);
         }
         catch (Exception ex)
         {

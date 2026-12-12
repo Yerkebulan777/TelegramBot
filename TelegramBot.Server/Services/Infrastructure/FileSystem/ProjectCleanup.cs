@@ -57,6 +57,12 @@ public static partial class ProjectCleanup
 
     public static CleanupPlan Plan(string projectDirectory, string rvtDirectoryName)
     {
+        var rootInfo = new DirectoryInfo(projectDirectory);
+        if (!rootInfo.Exists || rootInfo.Attributes.HasFlag(FileAttributes.ReparsePoint))
+        {
+            return new CleanupPlan(null, []);
+        }
+
         var sections = SectionDirectories(projectDirectory)
             .Select(section => (Directory: section, Date: IsProtected(section.Name)
                 ? default
@@ -100,7 +106,7 @@ public static partial class ProjectCleanup
                 hasDated |= isDated;
 
                 if (IsServiceFile(file)
-                    || _wholeFolders.Contains(top, StringComparer.OrdinalIgnoreCase)
+                    || (!isProtected && _wholeFolders.Contains(top, StringComparer.OrdinalIgnoreCase))
                     || (isDated && file.LastWriteTimeUtc < cutoff)
                     || (!isProtected && IsOldNwc(file, nwcDate)))
                 {
@@ -241,6 +247,21 @@ public static partial class ProjectCleanup
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
+                    var originalLength = file.Length;
+                    var originalTicks = file.LastWriteTimeUtc.Ticks;
+                    if (!IsServiceFile(file))
+                    {
+                        file.Refresh();
+                        if (!file.Exists
+                            || file.Length != originalLength
+                            || file.LastWriteTimeUtc.Ticks != originalTicks)
+                        {
+                            failed++;
+                            report(file.FullName, new IOException("File changed after preview"));
+                            continue;
+                        }
+                    }
+
                     var length = file.Length;
                     file.Delete();
                     deleted++;

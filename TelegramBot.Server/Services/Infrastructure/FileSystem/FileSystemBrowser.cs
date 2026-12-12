@@ -62,11 +62,6 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
             return null;
         }
 
-        if (FileSystemOptions.IsPathWithinRoot(rootPath, callbackArgument))
-        {
-            return callbackArgument;
-        }
-
         var candidates = SelectionFlow.GetLevel(currentPath, rootPath, _options.ProjectDirectoryName) switch
         {
             SelectionFlow.Level.Files => GetFilesLevelCandidates(currentPath),
@@ -176,7 +171,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
     /// <summary>SHA256 от нормализованного пути; не зависит от содержимого ФС.</summary>
     private static string CreateSelectionToken(string path)
     {
-        var normalized = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).ToUpperInvariant();
+        var normalized = FileSystemOptions.NormalizePath(path).ToUpperInvariant();
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(normalized));
         return Convert.ToHexString(hash)[..16];
     }

@@ -1,3 +1,5 @@
+using TelegramBot.Core.Config;
+
 namespace TelegramBot.Core.Models;
 
 /// <summary>
@@ -253,8 +255,5 @@ public sealed class SelectionFlow
         CurrentPath = _rootPath;
     }
 
-    private static string Normalize(string path)
-    {
-        return Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-    }
+    private static string Normalize(string path) => FileSystemOptions.NormalizePath(path);
 }

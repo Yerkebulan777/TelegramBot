@@ -14,7 +14,7 @@ public sealed class RootPathDataService(
 {
     public async Task<string?> GetRootPathAsync(CancellationToken cancellationToken = default)
     {
-        await using var conn = await CreateOpenConnectionAsync();
+        await using var conn = await CreateOpenConnectionAsync(cancellationToken);
         return await conn.QuerySingleOrDefaultAsync<string>(
             new CommandDefinition(SqlQueries.RuntimeSettings.GetRootPath, cancellationToken: cancellationToken));
     }
@@ -45,13 +45,11 @@ public sealed class RootPathDataService(
                 transaction: tx,
                 cancellationToken: cancellationToken));
 
+            // Администратор задаётся только конфигурацией (сидится при старте Server);
+            // первый обратившийся админом не становится.
             if (administratorValue is null)
             {
-                _ = await conn.ExecuteAsync(new CommandDefinition(
-                    SqlQueries.RuntimeSettings.InsertRootPathAdministratorUserId,
-                    new { UserId = updatedByUserId },
-                    tx,
-                    cancellationToken: cancellationToken));
+                return RootPathUpdateResult.NotAdministrator;
             }
             else if (!long.TryParse(administratorValue, out var administratorUserId) || administratorUserId != updatedByUserId)
             {
@@ -116,8 +114,8 @@ public sealed class RootPathDataService(
                 SqlQueries.RuntimeSettings.GetRootPathAdministratorUserId,
                 transaction: tx,
                 cancellationToken: cancellationToken));
-            if (administratorValue is not null
-                && (!long.TryParse(administratorValue, out var administratorUserId) || administratorUserId != userId))
+            if (administratorValue is null
+                || !long.TryParse(administratorValue, out var administratorUserId) || administratorUserId != userId)
             {
                 return PendingRootPathChangeDecisionResult.NotAdministrator;
             }
@@ -136,13 +134,6 @@ public sealed class RootPathDataService(
                 || !string.Equals(change.UncPath, expectedUncPath, StringComparison.OrdinalIgnoreCase)))
             {
                 return PendingRootPathChangeDecisionResult.InvalidPath;
-            }
-
-            if (apply && administratorValue is null)
-            {
-                _ = await conn.ExecuteAsync(new CommandDefinition(
-                    SqlQueries.RuntimeSettings.InsertRootPathAdministratorUserId,
-                    new { UserId = userId }, tx, cancellationToken: cancellationToken));
             }
 
             if (apply)

@@ -25,7 +25,7 @@ Telegram → Session + Commands (1 tx)
 Priority (меньше = раньше): PDF/DWG (1) → NWC (2) → IFC/RESAVE (3) → DATA/VRPACK (4) → остальное (5).  
 `Partition = "file:" + md5(lower(FilePath))` — одна команда на partition.
 
-Корень: `RuntimeSettings.root_path` (+ admin user id). Admin — `TelegramBot:AdminUserId` (записывает Setup, Server при старте переносит в `RuntimeSettings`); если он не задан, admin закрепляется первым успешным путём. Ошибка чтения admin → отказ смены корня (fail-closed). Буква диска/`UNC` → `UncPathResolver`; в Telegram UNC не показывается. Снимок пишется в `Commands.RootPath`. `RootPathSetup` кладёт заявку на 30 мин; активный путь меняет только подтверждение admin в `/help`.
+Корень: `RuntimeSettings.root_path` (+ admin user id). Admin — `TelegramBot:AdminUserId` (записывает Setup, Server при старте переносит в `RuntimeSettings`); если он не задан, администратора нет и смену корня запрещает всем fail-closed (задать админа можно только конфигом при старте Server). Ошибка чтения admin → отказ смены корня (fail-closed). Буква диска/`UNC` → `UncPathResolver`; в Telegram UNC не показывается. Снимок пишется в `Commands.RootPath`. `RootPathSetup` кладёт заявку на 30 мин; активный путь меняет только подтверждение admin в `/help`.
 
 ## 2. Claim
 
@@ -74,7 +74,7 @@ Transient: `RetryDelayBaseSeconds × 2^RetryCount + jitter`; после `MaxRetr
 
 Terminal transition и lease-Failed — один session advisory lock: статус → при отсутствии активных команд + Done/Failed → `CompletionNotified` + одна запись `session_completed`.
 
-`NotificationSenderService`: poll 3 с, sender advisory lock, до 20 событий/цикл, lease 5 мин. Раз в минуту — recover до 100 сессий без outbox и requeue `session_completed` со статусом `failed` (не чаще чем раз в 15 мин, пока `Attempts` < 20). Telegram timeout 30 с; 429 → `retry_after` под общей блокировкой; transient → `NextAttemptAt` (до 300 с); 400/403 → failed. Ack + tracking — одна tx (at-least-once). Окно дубля: процесс упал после accept Telegram и до `MarkSent` — повтор той же записи outbox; идемпотентный ключ в текст не вставляем.
+`NotificationSenderService`: poll 3 с, sender advisory lock, до 20 событий/цикл, lease 5 мин. Раз в минуту — recover до 100 сессий без outbox и requeue `session_completed` со статусом `failed` (не чаще чем раз в 15 мин, пока `Attempts` < 20). Telegram timeout 30 с; 429 → `retry_after` под общей блокировкой; transient → `NextAttemptAt` (до 300 с); 400/403 → failed. Ack + tracking — одна tx (at-least-once); ack повторяется до 5 раз, затем событие переотправляется после lease. Окно дубля: процесс упал после accept Telegram и до `MarkSent` — повтор той же записи outbox; идемпотентный ключ в текст не вставляем.
 
 `CompletionMessageFormatter` — чистый текст для любого итога: код команды, проект, имена файлов, затем `выполнено без ошибок` / `есть ошибки` / `есть предупреждения`. При сбое — `Ошибка:` и причина по файлу; warning плагина — `Предупреждение:`. Перевод типовых причин только при отображении; UNC в причине сжимается до имени файла.
 
@@ -82,7 +82,7 @@ Terminal transition и lease-Failed — один session advisory lock: стат
 
 - Lease recovery → pending или Failed + outbox  
 - Process monitor + DialogDismisser (kill только через ProcessRunner; заголовок «Revit» не матчится как произвольный диалог)  
-- Soft-delete сессий старше `CompletedSessionRetentionDays`, кроме тех, где `session_completed` ещё `pending`/`processing` (requeue failed outbox ждёт 15 мин и требует `s.Status != 'Deleted'`)
+- Soft-delete сессий старше `CompletedSessionRetentionDays`, кроме тех, где `session_completed` ещё `pending`/`processing` (requeue failed outbox ждёт 15 мин и требует `s.Status != 'Deleted'`); строки Deleted старше retention+60 дней Worker физически удаляет в том же цикле (outbox → tracked → commands → sessions)
 - История `/status`: 15 последних команд на пользователя. Более старые `Done`/`Failed` помечаются `Deleted` в той же транзакции, что и загрузка списка, и тем же циклом cleanup; пустая после этого сессия тоже `Deleted`, её tracked-сообщения получают `DeleteAfter=NOW`. Сессия, где есть `pending`/`processing`, и сессия с `session_completed` не в `sent` не обрезаются совсем — итоговый отчёт видит все файлы  
 - Telegram cleanup: Kind (interface/temporary/completion/job_status); interactive ставит `DeleteAfter=NOW` для устаревшего UI, кроме `completion`; итог сессии (успех и ошибка) пишется как `temporary` и снимается следующим сообщением или колбэком, иначе 24 ч; прочий `temporary` — иначе 5 мин; остальной UI — 24 ч; цикл каждую минуту, batch 500, пакеты Telegram до 100; после `MaximumDeletionAgeHours` (47) — удаление только tracking-записи. Soft-delete сессии (вручную и retention) в той же транзакции ставит её tracked-сообщения, включая completion, на `DeleteAfter=NOW` и сразу зовёт Telegram; строка трекинга снимается только после подтверждения. Уже удалённые сессии и доставленные итоги со старым Kind=`completion` догоняются при инициализации схемы  
 - Soft-delete команд и сессий не трогает `processing`; `/status` list/count/details/delete только с `UserId`  
@@ -99,7 +99,7 @@ Terminal transition и lease-Failed — один session advisory lock: стат
 ## Статусы и locks
 
 `pending` → `processing` → `Done`/`Failed`. `Deleted` — скрытие/retention. Soft-delete `processing` запрещён.  
-Advisory locks (ключи в `AdvisoryLockIds`): 1-arg — lease cleanup `1234567`, outbox `1234569`, AutoCAD launch `1234570`, Revit launch `1234571`; 2-arg — partition claim `(1234568, hashtext)`, completion `(1234570, SessionId)` (та же цифра, что AutoCAD, другая арность), user queue `(1234572, hashtext(UserId))`. Polling; LISTEN/NOTIFY не используется.
+Advisory locks (ключи в `AdvisoryLockIds`): 1-arg — lease cleanup `1234567`, outbox `1234569`, AutoCAD launch `1234570`, Revit launch `1234571`, WorkerProcess `1234575` (единственный Worker на БД); 2-arg — partition claim `(1234568, hashtext)`, completion `(1234570, SessionId)` (та же цифра, что AutoCAD, другая арность), user queue `(1234572, hashtext(UserId))`. Polling; LISTEN/NOTIFY не используется.
 
 ## Добавление команды
 

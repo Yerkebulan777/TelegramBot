@@ -18,10 +18,12 @@ public sealed class CommandExecutionService(
     SchemaReadyGate schemaReadyGate,
     IOptions<WorkerOptions> workerOptions,
     ILogger<CommandExecutionService> logger,
-    DialogDismisser dialogDismisser) : BackgroundService
+    DialogDismisser dialogDismisser,
+    IHostApplicationLifetime lifetime) : BackgroundService
 {
     private const int ShutdownBudgetSeconds = 30;
     private const int TaskWaitTimeoutSeconds = 15;
+    private const int DefaultCleanupIntervalSeconds = 300;
 
     private readonly ConcurrentDictionary<int, DateTime> _unresponsiveSince = new();
 
@@ -37,6 +39,15 @@ public sealed class CommandExecutionService(
         logger.LogInformation("Worker start: maxC={MaxConcurrentCommands}, poll={PollSeconds}s",
             _workerOptions.MaxConcurrentCommands, pollSeconds);
         await schemaReadyGate.WaitAsync(stoppingToken);
+
+        var workerLock = await commandDataService.TryAcquireWorkerProcessLockAsync(stoppingToken);
+        if (workerLock is null)
+        {
+            logger.LogCritical("Another Worker instance already holds the database worker lock; stopping this instance");
+            lifetime.StopApplication();
+            return;
+        }
+
         _shutdownCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         _processMonitorTask = StartPeriodicBackgroundTaskAsync();
 
@@ -53,9 +64,9 @@ public sealed class CommandExecutionService(
                         // Первый тик — сразу после schema gate: рестарт Worker не замораживает
                         // прерванные команды до lease-таймаута; повторы закрывают окно умирающего дерева /end.
                         await ReleaseDeadProcessLeasesAsync(stoppingToken);
-                        nextCleanup = _workerOptions.CleanupIntervalSeconds > 0
-                            ? DateTime.UtcNow.AddSeconds(_workerOptions.CleanupIntervalSeconds)
-                            : DateTime.MaxValue;
+                        nextCleanup = DateTime.UtcNow.AddSeconds(_workerOptions.CleanupIntervalSeconds > 0
+                            ? _workerOptions.CleanupIntervalSeconds
+                            : DefaultCleanupIntervalSeconds);
                     }
 
                     await orchestrator.TriggerDrainAsync(stoppingToken);
@@ -80,6 +91,7 @@ public sealed class CommandExecutionService(
         finally
         {
             await PerformGracefulShutdownAsync();
+            await workerLock.DisposeAsync();
         }
 
         logger.LogInformation("Worker stop");

@@ -31,6 +31,12 @@ public sealed class AskDataService(
     /// </summary>
     public async Task<bool> TryRegisterQuestionAsync(long userId, string filePath, int maxQuestionsPerDay)
     {
+        // 0 — /ask отключён конфигурацией, а не «без лимита».
+        if (maxQuestionsPerDay <= 0)
+        {
+            return false;
+        }
+
         await using var conn = await CreateOpenConnectionAsync();
         await using var tx = await conn.BeginTransactionAsync();
 
@@ -41,7 +47,7 @@ public sealed class AskDataService(
             new { UserId = userId, SinceUtc = DateTime.UtcNow.AddDays(-1) },
             tx);
 
-        if (maxQuestionsPerDay > 0 && askedToday >= maxQuestionsPerDay)
+        if (askedToday >= maxQuestionsPerDay)
         {
             await tx.RollbackAsync();
             Logger.LogWarning(

@@ -37,7 +37,13 @@ public static class XmlContractValidator
         };
 
         var errors = new List<string>();
-        settings.ValidationEventHandler += (_, e) => errors.Add($"{e.Severity}: {e.Message}");
+        settings.ValidationEventHandler += (_, e) =>
+        {
+            if (errors.Count < 50)
+            {
+                errors.Add($"{e.Severity}: {e.Message}");
+            }
+        };
 
         using var validatingReader = XmlReader.Create(reader, settings);
         while (validatingReader.Read()) { }

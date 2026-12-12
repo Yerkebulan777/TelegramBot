@@ -36,7 +36,7 @@ public sealed class ProjectCleanupHandler(
             return;
         }
 
-        var root = context.Session.RootPath;
+        var root = await rootPathProvider.GetRootPathAsync(cancellationToken);
         // У подтверждения аргумент — «токен проекта:отпечаток показанного списка».
         var parts = context.ParsedCallback.Argument.Split(':');
         var token = parts[0];
@@ -74,7 +74,7 @@ public sealed class ProjectCleanupHandler(
             {
                 await ShowDuplicatesThenPreviewAsync(context, projectDirectory, projectName, plan, token, cancellationToken);
             }
-            else if (parts.ElementAtOrDefault(1) == ProjectCleanup.Fingerprint(plan))
+            else if (parts.ElementAtOrDefault(1) == ProjectCleanup.Fingerprint(plan) && IsPreviewFresh(context))
             {
                 await DeleteAsync(context, projectName, plan, cancellationToken);
             }
@@ -85,7 +85,7 @@ public sealed class ProjectCleanupHandler(
                 InlineKeyboardButton again = InlineKeyboardButton.WithCallbackData(
                     "🔄 Показать заново", $"{CallbackPrefixes.Cleanup}{token}");
                 await ShowAsync(context,
-                    $"⚠️ {projectName}: файлы изменились после предпросмотра, это нажатие ничего не удалило.",
+                    $"⚠️ {projectName}: список изменился или истёк срок подтверждения (5 минут), это нажатие ничего не удалило.",
                     new InlineKeyboardMarkup([[again], _cancelRow]));
             }
         }
@@ -133,9 +133,14 @@ public sealed class ProjectCleanupHandler(
         await ShowPreviewAsync(context, projectName, plan, token, summary);
     }
 
+    private static bool IsPreviewFresh(CallbackContext context) =>
+        context.Session.CleanupPreviewIssuedAtUtc is { } issued
+        && DateTime.UtcNow - issued <= TimeSpan.FromMinutes(5);
+
     private Task ShowPreviewAsync(
         CallbackContext context, string projectName, ProjectCleanup.CleanupPlan plan, string token, string duplicates)
     {
+        context.Session.CleanupPreviewIssuedAtUtc = DateTime.UtcNow;
         var text = new StringBuilder($"🧹 {projectName}\n");
         var cutoff = plan.CutoffUtc;
         text.AppendLine(cutoff is null
@@ -173,6 +178,7 @@ public sealed class ProjectCleanupHandler(
     private async Task DeleteAsync(
         CallbackContext context, string projectName, ProjectCleanup.CleanupPlan plan, CancellationToken cancellationToken)
     {
+        context.Session.CleanupPreviewIssuedAtUtc = null;
         Logger.LogInformation("Cleanup start: user={Username} ({UserId}), project={Project}, files={Count}",
             context.Username, context.UserId, projectName, plan.Files.Count());
 

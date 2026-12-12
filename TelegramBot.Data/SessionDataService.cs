@@ -210,6 +210,14 @@ public sealed class SessionDataService(
         return result.ToList();
     }
 
+    /// <summary>Одна команда владельца (опционально в заданной сессии) без загрузки всей сессии.</summary>
+    public async Task<SessionCommands?> GetSessionCommandAsync(int commandId, long userId, int? sessionId = null)
+    {
+        await using var conn = await CreateOpenConnectionAsync();
+        return await conn.QuerySingleOrDefaultAsync<SessionCommands>(
+            SqlQueries.Commands.GetByIdForOwner, new { CommandId = commandId, SessionId = sessionId, UserId = userId });
+    }
+
     /// <summary>
     /// Мягкое удаление сессии владельца и постановка её сообщений на удаление в одной транзакции.
     /// Отказ, если есть processing.
@@ -222,6 +230,12 @@ public sealed class SessionDataService(
             await using var tx = await conn.BeginTransactionAsync();
             try
             {
+                // Тот же порядок lock, что у terminal completion: без него DeleteSession ↔ Complete — AB-BA deadlock.
+                _ = await conn.ExecuteAsync(
+                    SqlQueries.Commands.AcquireSessionCompletionLock,
+                    new { SessionId = sessionId },
+                    tx);
+
                 var affected = await conn.ExecuteAsync(
                     SqlQueries.Sessions.SoftDelete,
                     new { SessionId = sessionId, UserId = userId },
@@ -307,6 +321,27 @@ public sealed class SessionDataService(
         Logger.LogInformation(
             "Trimmed status history: user={UserId}, commands={Count}, keep={Keep}",
             userId, deletedCommands, StatusCommandHistoryLimit);
+    }
+
+    /// <summary>Физически удаляет Deleted сессии и их строки старше cutoff (порядок по FK).</summary>
+    public async Task<int> PurgeDeletedOlderThanAsync(DateTime cutoffUtc)
+    {
+        await using var conn = await CreateOpenConnectionAsync();
+        await using var tx = await conn.BeginTransactionAsync();
+
+        _ = await conn.ExecuteAsync(SqlQueries.Sessions.PurgeNotificationOutboxByDeletedSession, new { CutoffUtc = cutoffUtc }, tx);
+        _ = await conn.ExecuteAsync(SqlQueries.Sessions.PurgeTrackedMessagesByDeletedSession, new { CutoffUtc = cutoffUtc }, tx);
+        _ = await conn.ExecuteAsync(SqlQueries.Sessions.PurgeCommandsByDeletedSession, new { CutoffUtc = cutoffUtc }, tx);
+        var purged = await conn.ExecuteAsync(SqlQueries.Sessions.PurgeDeletedSessions, new { CutoffUtc = cutoffUtc }, tx);
+
+        await tx.CommitAsync();
+
+        if (purged > 0)
+        {
+            Logger.LogInformation("Purged deleted sessions physically: count={Count}, cutoff={CutoffUtc}", purged, cutoffUtc);
+        }
+
+        return purged;
     }
 
     /// <summary>Мягкое удаление неактивных сессий старше cutoff.</summary>

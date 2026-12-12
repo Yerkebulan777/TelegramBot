@@ -1,3 +1,5 @@
+using TelegramBot.Core.Config;
+
 namespace TelegramBot.Worker.Services;
 
 /// <summary>
@@ -199,6 +201,12 @@ public sealed class RevitTemporaryDirectoryCleaner(
                     return;
                 }
 
+                if (ContainsReparsePoint(directoryPath))
+                {
+                    logger.LogWarning("Temporary directory cleanup stopped: reparse point inside directory: id={CommandId}", commandId);
+                    return;
+                }
+
                 Directory.Delete(directoryPath, recursive: true);
                 logger.LogDebug("Temporary directory deleted: id={CommandId}, attempt={Attempt}", commandId, attempt + 1);
                 return;
@@ -229,7 +237,15 @@ public sealed class RevitTemporaryDirectoryCleaner(
     {
         return string.IsNullOrWhiteSpace(path)
             ? string.Empty
-            : Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            : FileSystemOptions.NormalizePath(path);
+    }
+
+    private static bool ContainsReparsePoint(string directoryPath)
+    {
+        var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 };
+        return new DirectoryInfo(directoryPath)
+            .EnumerateFileSystemInfos("*", options)
+            .Any(entry => entry.Attributes.HasFlag(FileAttributes.ReparsePoint));
     }
 
     private static bool IsOrdinaryDirectory(FileAttributes attributes)

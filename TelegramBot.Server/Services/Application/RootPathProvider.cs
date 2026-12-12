@@ -10,24 +10,15 @@ public sealed class RootPathProvider(
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private string _rootPath = string.Empty;
-    private bool _isLoaded;
-    private long? _administratorUserId;
-    private bool _isAdministratorLoaded;
 
     public async Task<string> GetRootPathAsync(CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            if (_isLoaded)
-            {
-                return _rootPath;
-            }
-
             try
             {
                 _rootPath = await rootPathDataService.GetRootPathAsync(cancellationToken) ?? string.Empty;
-                _isLoaded = true;
             }
             catch (Exception ex)
             {
@@ -47,7 +38,7 @@ public sealed class RootPathProvider(
         try
         {
             var administratorUserId = await GetRootPathAdministratorUserIdAsync(cancellationToken);
-            return !administratorUserId.HasValue || administratorUserId.Value == userId;
+            return administratorUserId == userId;
         }
         catch (Exception ex)
         {
@@ -82,9 +73,6 @@ public sealed class RootPathProvider(
             }
 
             _rootPath = rootPath;
-            _isLoaded = true;
-            _administratorUserId = updatedByUserId;
-            _isAdministratorLoaded = true;
             logger.LogInformation("Runtime root path changed: user={UserId}", updatedByUserId);
             return RootPathUpdateResult.Updated;
         }
@@ -123,9 +111,6 @@ public sealed class RootPathProvider(
             if (result == PendingRootPathChangeDecisionResult.Applied)
             {
                 _rootPath = verifiedRootPath!;
-                _isLoaded = true;
-                _administratorUserId = userId;
-                _isAdministratorLoaded = true;
                 logger.LogInformation("Pending runtime root path applied: user={UserId}, request={RequestId}", userId, changeId);
             }
 
@@ -142,14 +127,8 @@ public sealed class RootPathProvider(
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            if (_isAdministratorLoaded)
-            {
-                return _administratorUserId;
-            }
-
-            _administratorUserId = await rootPathDataService.GetRootPathAdministratorUserIdAsync(cancellationToken);
-            _isAdministratorLoaded = true;
-            return _administratorUserId;
+            // Без кеша: отзыв администратора в БД/конфиге виден без перезапуска.
+            return await rootPathDataService.GetRootPathAdministratorUserIdAsync(cancellationToken);
         }
         finally
         {

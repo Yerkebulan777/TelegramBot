@@ -38,6 +38,16 @@ internal static partial class SqlQueries
             JOIN Sessions s ON s.SessionId = c.SessionId
             WHERE c.SessionId = @SessionId
               AND s.UserId = @UserId
+              AND c.Status != 'Deleted'
+            ORDER BY c.ExecutionOrder, c.CommandId;";
+
+        internal const string GetByIdForOwner = @"
+            SELECT c.CommandText AS Command, c.FilePath AS FileName, c.Status, c.CommandId, c.ErrorMessage, c.RootPath
+            FROM Commands c
+            JOIN Sessions s ON s.SessionId = c.SessionId
+            WHERE c.CommandId = @CommandId
+              AND (@SessionId::integer IS NULL OR c.SessionId = @SessionId)
+              AND s.UserId = @UserId
               AND c.Status != 'Deleted';";
 
         internal const string CountActive = @"

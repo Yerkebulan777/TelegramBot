@@ -51,12 +51,24 @@ public sealed class CommandPreparer(
 
         if (usesMergeDwg)
         {
-            return Task.FromResult(mergeDwgPreparer.Prepare(cmd, commandCfg));
+            var mergeResult = mergeDwgPreparer.Prepare(cmd, commandCfg);
+            if (!mergeResult.IsReady)
+            {
+                ThrowIfRootUnreachable(cmd);
+            }
+
+            return Task.FromResult(mergeResult);
         }
 
         var (resolvedPath, resolutionError) = CommandTraits.RequiresRevit(cmd.CommandText)
             ? ResolveRevitPath(cmd, cmd.CommandText, ct)
             : (commandCfg.ExecutablePath, null);
+        if (resolvedPath is not null && !CommandTraits.RequiresRevit(cmd.CommandText) && !File.Exists(resolvedPath))
+        {
+            resolutionError = $"Executable not found: {resolvedPath}";
+            resolvedPath = null;
+        }
+
         if (resolvedPath == null)
         {
             ThrowIfRootUnreachable(cmd);
@@ -107,7 +119,7 @@ public sealed class CommandPreparer(
             }
 
             var rootPath = GetRootPath(cmd);
-            if (!string.IsNullOrWhiteSpace(rootPath) && !FileSystemOptions.IsPathWithinRoot(rootPath, fullPath))
+            if (!FileSystemOptions.IsPathWithinRoot(rootPath ?? string.Empty, fullPath))
             {
                 logger.LogWarning("Validation: path outside root '{File}' ({Id}), root='{Root}'",
                     cmd.FilePath, cmd.CommandId, rootPath);
@@ -193,6 +205,10 @@ public sealed class CommandPreparer(
         catch (OperationCanceledException)
         {
             throw;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException("Сетевая папка проекта недоступна.", ex);
         }
         catch (Exception ex)
         {

@@ -25,8 +25,10 @@ public sealed class ProcessRunner(
 
     private sealed class TrackedCommand(long lease)
     {
+        private volatile Process? _process;
+
         public long Lease { get; } = lease;
-        public Process? Process { get; set; }
+        public Process? Process { get => _process; set => _process = value; }
     }
 
     private readonly ConcurrentDictionary<int, TrackedCommand> _tracked = new();
@@ -60,11 +62,15 @@ public sealed class ProcessRunner(
         var sw = Stopwatch.StartNew();
         var handoff = commandHandoff.ForCommand(cmd);
         Process? process = null;
-        _tracked[cmd.CommandId] = new TrackedCommand(cmd.Lease);
+        if (!_tracked.TryAdd(cmd.CommandId, new TrackedCommand(cmd.Lease)))
+        {
+            logger.LogError("Duplicate run for tracked command: id={CommandId}, corr={CorrelationId}", cmd.CommandId, cmd.CorrelationId);
+            return;
+        }
 
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(TimeSpan.FromMinutes(_workerOptions.ProcessTimeoutMinutes));
-        var timeoutToken = timeoutCts.Token;
+        // Таймаут процесса стартует после фактического Process.Start (см. ниже):
+        // подготовка и очередь gate не должны съедать бюджет выполнения.
+        var timeoutToken = ct;
 
         var outcomeWritten = false;
         try
@@ -88,13 +94,16 @@ public sealed class ProcessRunner(
                     return;
                 }
 
-                process = await StartProcessAsync(cmd, startInfo, timeoutToken);
-                if (process is null)
+                var started = await StartProcessAsync(cmd, startInfo, timeoutToken);
+                if (started is null)
                 {
                     return;
                 }
 
-                outcomeWritten = await WaitAndHandleResultAsync(cmd, process, handoff, sw, timeoutToken);
+                process = started.Value.Process;
+                using var processTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                processTimeoutCts.CancelAfter(TimeSpan.FromMinutes(_workerOptions.ProcessTimeoutMinutes));
+                outcomeWritten = await WaitAndHandleResultAsync(cmd, process, started.Value.Capture, handoff, sw, processTimeoutCts.Token);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -133,9 +142,10 @@ public sealed class ProcessRunner(
     }
 
     /// <summary>Запускает процесс по конфигурации команды и регистрирует его в tracking.</summary>
-    private async Task<Process?> StartProcessAsync(PendingCommand cmd, ProcessStartInfo startInfo, CancellationToken ct)
+    private async Task<(Process Process, OutputCollector.ProcessOutputCapture Capture)?> StartProcessAsync(PendingCommand cmd, ProcessStartInfo startInfo, CancellationToken ct)
     {
         var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
+        OutputCollector.ProcessOutputCapture? capture = null;
         try
         {
             await StartAndTrackAsync(cmd, process, ct);
@@ -143,9 +153,32 @@ public sealed class ProcessRunner(
             logger.LogInformation(
                 "Process started: cmd={Cmd}, id={Id}, corr={CorrelationId}, pid={Pid}, attempt={Attempt}",
                 cmd.CommandText, cmd.CommandId, cmd.CorrelationId, process.Id, cmd.RetryCount + 1);
+
+            // Начинаем дренировать вывод сразу: иначе запись PID в БД (до 5 с) оставит pipe без читателя.
+            capture = new OutputCollector.ProcessOutputCapture(process);
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
         }
         catch
         {
+            capture?.Dispose();
+            bool startedProcess;
+            try { startedProcess = !process.HasExited; }
+            catch { startedProcess = false; }
+
+            if (startedProcess)
+            {
+                try
+                {
+                    process.Kill(entireProcessTree: true);
+                    _ = process.WaitForExit(5000);
+                }
+                catch (Exception killEx)
+                {
+                    logger.LogWarning(killEx, "Kill started process after start failure: id={CommandId}", cmd.CommandId);
+                }
+            }
+
             process.Dispose();
             throw;
         }
@@ -154,14 +187,20 @@ public sealed class ProcessRunner(
         sqlCts.CancelAfter(TimeSpan.FromSeconds(5));
         var published = await commandDataService.MarkProcessStartedAndNotifyOnceAsync(
             cmd.CommandId, cmd.Lease, process.Id, sqlCts.Token);
-        if (published is false)
+        if (published != true)
         {
-            logger.LogWarning("Process start rejected by lease: id={CommandId}, pid={ProcessId}", cmd.CommandId, process.Id);
-            _ = await ProcessKillHelper.KillAsync(process, TimeSpan.FromSeconds(PerProcessKillTimeoutSeconds), logger, cmd.CommandId);
+            logger.LogWarning("Process start rejected or unconfirmed: id={CommandId}, pid={ProcessId}", cmd.CommandId, process.Id);
+            capture.Dispose();
+            var killed = await ProcessKillHelper.KillAsync(process, TimeSpan.FromSeconds(PerProcessKillTimeoutSeconds), logger, cmd.CommandId);
+            if (!killed)
+            {
+                logger.LogError("Rejected process could not be killed: id={CommandId}, pid={ProcessId}", cmd.CommandId, process.Id);
+            }
+
             return null;
         }
 
-        return process;
+        return (process, capture);
     }
 
     /// <summary>Ожидает завершения процесса, собирает stdout/stderr с ограничением размера.
@@ -169,14 +208,12 @@ public sealed class ProcessRunner(
     /// После выхода процесса пробует прочитать result-файл от плагина.
     /// </summary>
     private async Task<bool> WaitAndHandleResultAsync(
-        PendingCommand cmd, Process process, CommandHandoff.Attempt handoff, Stopwatch sw, CancellationToken ct)
+        PendingCommand cmd, Process process, OutputCollector.ProcessOutputCapture outputSubscription, CommandHandoff.Attempt handoff, Stopwatch sw, CancellationToken ct)
     {
-        using var outputSubscription = new OutputCollector.ProcessOutputCapture(process);
+        using var captureOwner = outputSubscription;
 
         try
         {
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
             await process.WaitForExitAsync(ct);
             await DrainRedirectedOutputAsync(cmd, process);
         }
@@ -209,11 +246,12 @@ public sealed class ProcessRunner(
     {
         sw.Stop();
 
+        var processKilled = true;
         if (process != null && !process.HasExited)
         {
             logger.LogWarning("Kill timeout: id={Id}, corr={CorrelationId}, pid={Pid}, elapsed={Elapsed:F1}s",
                 cmd.CommandId, cmd.CorrelationId, process.Id, sw.Elapsed.TotalSeconds);
-            _ = await ProcessKillHelper.KillAsync(process, TimeSpan.FromSeconds(PerProcessKillTimeoutSeconds), logger, cmd.CommandId);
+            processKilled = await ProcessKillHelper.KillAsync(process, TimeSpan.FromSeconds(PerProcessKillTimeoutSeconds), logger, cmd.CommandId);
         }
 
         // Плагин мог записать успех и зависнуть на закрытии. Без process ответ не от этого запуска.
@@ -222,6 +260,13 @@ public sealed class ProcessRunner(
             logger.LogWarning("Timeout after success, result applied: id={CommandId}, corr={CorrelationId}",
                 cmd.CommandId, cmd.CorrelationId);
             return await commandOutcome.ApplyCommandResultAsync(cmd, saved, sw);
+        }
+
+        if (!processKilled)
+        {
+            // Процесс жив: не освобождаем partition под второй Revit. Lease/dead-process recovery закроет позже.
+            logger.LogError("Timeout kill failed, command left processing: id={CommandId}, pid={ProcessId}", cmd.CommandId, process!.Id);
+            return false;
         }
 
         logger.LogError("Timeout: id={CommandId}, cmd={Cmd}, corr={CorrelationId}, to={Timeout}m, elapsed={Elapsed:F1}s",
@@ -245,11 +290,15 @@ public sealed class ProcessRunner(
         logger.LogWarning(
             "Process output drain timed out: id={CommandId}, pid={Pid}",
             cmd.CommandId, process.Id);
-        _ = await ProcessKillHelper.KillAsync(
+        var killed = await ProcessKillHelper.KillAsync(
             process,
             TimeSpan.FromSeconds(PerProcessKillTimeoutSeconds),
             logger,
             cmd.CommandId);
+        if (!killed)
+        {
+            logger.LogError("Process output drain kill failed: id={CommandId}, pid={Pid}", cmd.CommandId, process.Id);
+        }
         if (!process.WaitForExit(StreamDrainTimeoutMs))
         {
             logger.LogWarning(
@@ -272,12 +321,16 @@ public sealed class ProcessRunner(
         }
 
         logger.LogWarning("Kill tracked process: id={CommandId}, pid={Pid}", commandId, process.Id);
-        _ = await ProcessKillHelper.KillAsync(
+        var killed = await ProcessKillHelper.KillAsync(
             process,
             TimeSpan.FromSeconds(PerProcessKillTimeoutSeconds),
             logger,
             commandId,
             cancellationToken);
+        if (!killed)
+        {
+            logger.LogWarning("Tracked kill failed, will retry on next monitor cycle: id={CommandId}, pid={Pid}", commandId, process.Id);
+        }
     }
 
     /// <summary>Параллельно убивает все tracked-процессы. Ошибка одного PID не отменяет остальные.</summary>
@@ -311,6 +364,25 @@ public sealed class ProcessRunner(
         var nextRetryAt = DateTime.UtcNow.AddSeconds(ShutdownLeaseRetryDelaySeconds);
         foreach (var (commandId, tracked) in _tracked.ToArray())
         {
+            bool stillAlive;
+            int alivePid = -1;
+            try
+            {
+                stillAlive = tracked.Process is not null && !tracked.Process.HasExited;
+                if (stillAlive)
+                {
+                    alivePid = tracked.Process!.Id;
+                }
+            }
+            catch { stillAlive = false; }
+
+            if (stillAlive)
+            {
+                // Не освобождаем lease под живой процесс: следующему Worker его увидит dead-process recovery.
+                logger.LogWarning("Shutdown lease not released, process still alive: id={CommandId}, pid={ProcessId}", commandId, alivePid);
+                continue;
+            }
+
             try
             {
                 var released = await commandDataService.ReleaseClaimedLeaseAsync(

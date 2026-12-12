@@ -68,7 +68,7 @@ public sealed class CommandOrchestrator(
 
                 foreach (var cmd in claimed)
                 {
-                    var task = ProcessCommandAsync(cmd, ct);
+                    var task = Task.Run(() => ProcessCommandAsync(cmd, ct), ct);
 
                     lock (_runningTasksLock)
                     {

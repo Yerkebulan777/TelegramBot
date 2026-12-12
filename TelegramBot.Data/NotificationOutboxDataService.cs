@@ -128,7 +128,7 @@ public sealed class NotificationOutboxDataService(
         {
             conn = await CreateOpenConnectionAsync(cancellationToken);
             var locked = await conn.QuerySingleAsync<bool>(new CommandDefinition(
-                SqlQueries.NotificationOutbox.TryAcquireSenderLock,
+                SqlQueries.Commands.TryAdvisoryLock,
                 new { LockId = AdvisoryLockIds.OutboxSender }, cancellationToken: cancellationToken));
 
             if (!locked)
@@ -180,7 +180,7 @@ public sealed class SenderLockHolder : IAsyncDisposable
         try
         {
             _ = await _connection.ExecuteAsync(
-                SqlQueries.NotificationOutbox.ReleaseSenderLock,
+                SqlQueries.Commands.ReleaseAdvisoryLock,
                 new { LockId = _lockId });
         }
         catch (Exception ex)

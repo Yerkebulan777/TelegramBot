@@ -64,8 +64,7 @@ public sealed class RevitVersionDetector(
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            logger.LogWarning(ex, "DetectVersion: cant read metadata '{Path}'", filePath);
-            return null;
+            throw new IOException("RVT metadata cannot be read", ex);
         }
 
         if (_cache.TryGetValue(cacheKey, out var cached))
@@ -111,6 +110,10 @@ public sealed class RevitVersionDetector(
         {
             throw;
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException("RVT metadata cannot be read", ex);
+        }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "DetectVersion fail: '{Path}'", filePath);
@@ -137,6 +140,12 @@ public sealed class RevitVersionDetector(
     {
         using var root = RootStorage.OpenRead(filePath);
         using var stream = root.OpenStream("BasicFileInfo");
+
+        if (stream.Length > 16 * 1024 * 1024)
+        {
+            logger.LogWarning("BasicFileInfo stream too large: {Length} bytes ('{Path}')", stream.Length, filePath);
+            return null;
+        }
 
         var streamData = new byte[stream.Length];
         stream.ReadExactly(streamData);

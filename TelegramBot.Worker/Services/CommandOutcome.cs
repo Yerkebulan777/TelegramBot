@@ -15,7 +15,6 @@ public sealed class CommandOutcome(
     ILogger<CommandOutcome> logger)
 {
     private const int RevitOpenRetryDelaySeconds = 10;
-    private const int PersistenceLeaseRetryDelaySeconds = 15;
 
     private readonly WorkerOptions _workerOptions = workerOptions.Value;
 
@@ -106,7 +105,7 @@ public sealed class CommandOutcome(
         }
         else if (cmd.RetryCount < _workerOptions.MaxRetries)
         {
-            var baseDelay = _workerOptions.RetryDelayBaseSeconds * (1 << cmd.RetryCount);
+            var baseDelay = _workerOptions.RetryDelayBaseSeconds * (1 << Math.Min(cmd.RetryCount, 10));
             var jitterSeconds = Random.Shared.Next(0, _workerOptions.RetryDelayBaseSeconds);
             var nextRetryAt = DateTime.UtcNow.AddSeconds(baseDelay + jitterSeconds);
             var newRetryCount = await TryScheduleRetryAsync(cmd, nextRetryAt, errorMessage);
@@ -147,14 +146,19 @@ public sealed class CommandOutcome(
     {
         try
         {
-            var released = await commandDataService.ReleaseClaimedLeaseAsync(
-                cmd.CommandId,
-                cmd.Lease,
-                DateTime.UtcNow.AddSeconds(PersistenceLeaseRetryDelaySeconds),
-                "Command persistence failed");
-            if (released)
+            // Инкремент RetryCount + экспоненциальная пауза: иначе сбой записи крутит reclaim каждые 15 с бесконечно.
+            var baseDelay = _workerOptions.RetryDelayBaseSeconds * (1 << Math.Min(cmd.RetryCount, 10));
+            var jitterSeconds = Random.Shared.Next(0, _workerOptions.RetryDelayBaseSeconds);
+            var nextRetryAt = DateTime.UtcNow.AddSeconds(baseDelay + jitterSeconds);
+            var retryCount = await commandDataService.ScheduleRetryAsync(
+                cmd.CommandId, cmd.Lease, nextRetryAt, "Command persistence failed");
+            if (retryCount is not null)
             {
-                logger.LogInformation("Released lease after persistence failure: id={CommandId}", cmd.CommandId);
+                logger.LogInformation("Released lease after persistence failure: id={CommandId}, retry={RetryCount}", cmd.CommandId, retryCount);
+            }
+            else
+            {
+                logger.LogWarning("Lease release after persistence failure rejected (lease mismatch): id={CommandId}", cmd.CommandId);
             }
         }
         catch (Exception releaseEx)
@@ -190,7 +194,8 @@ public sealed class CommandOutcome(
     // ACL/UNC/access denied — transient retry, не этот список и не UnauthorizedAccessException.
     private static readonly string[] PermanentFailurePatterns =
     [
-        "not found",
+        "file not found",
+        "cannot find the file specified",
         "no such file",
         "invalid file",
         "file does not exist",
@@ -203,6 +208,7 @@ public sealed class CommandOutcome(
         "путь не найден",
         "недопустимый файл",
         "неверный формат файла",
+        "file validation failed",
     ];
 
     private static bool IsPermanentFailure(string errorMessage, Exception? exception)

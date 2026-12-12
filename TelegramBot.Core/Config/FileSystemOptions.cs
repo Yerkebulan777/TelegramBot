@@ -52,13 +52,23 @@ public sealed class FileSystemOptions
     /// <summary>Проверяет, что путь находится внутри указанной корневой директории.</summary>
     public static bool IsPathWithinRoot(string rootPath, string path)
     {
+        if (string.IsNullOrWhiteSpace(rootPath) || string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
         try
         {
             var root = NormalizePath(rootPath);
             var candidate = NormalizePath(path);
 
-            return candidate.Equals(root, StringComparison.OrdinalIgnoreCase)
-                || candidate.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+            if (!candidate.Equals(root, StringComparison.OrdinalIgnoreCase)
+                && !candidate.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return !HasReparseAncestor(candidate, root);
         }
         catch
         {
@@ -66,7 +76,36 @@ public sealed class FileSystemOptions
         }
     }
 
-    private static string NormalizePath(string path)
+    // Junction/symlink в любом компоненте пути (включая сам корень) выводит наружу,
+    // лексический префикс этого не видит.
+    private static bool HasReparseAncestor(string candidate, string root)
+    {
+        if (File.Exists(candidate)
+            && new FileInfo(candidate).Attributes.HasFlag(FileAttributes.ReparsePoint))
+        {
+            return true;
+        }
+
+        DirectoryInfo? current = new DirectoryInfo(candidate);
+        while (current is not null)
+        {
+            if (current.Exists && current.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                return true;
+            }
+
+            if (NormalizePath(current.FullName).Equals(root, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            current = current.Parent;
+        }
+
+        return false;
+    }
+
+    public static string NormalizePath(string path)
     {
         return Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }

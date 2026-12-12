@@ -65,11 +65,12 @@ public sealed class NotificationSenderService(
             await notificationOutboxDataService.ReconcileAsync(lockHolder, cancellationToken);
             _nextReconciliationAt = DateTime.UtcNow.AddMinutes(1);
         }
+        await notificationOutboxDataService.SuppressObsoleteAsync(lockHolder, cancellationToken);
+
         // Bound each drain so one busy replica does not hold the sender lock indefinitely.
         for (var count = 0; count < 20; count++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await notificationOutboxDataService.SuppressObsoleteAsync(lockHolder, cancellationToken);
             var item = await notificationOutboxDataService.ClaimPendingAsync(lockHolder, LeaseDuration, cancellationToken);
             if (item == null)
             {
@@ -118,7 +119,7 @@ public sealed class NotificationSenderService(
         var deleteAfter = item.EventType == NotificationOutboxDataService.SessionCompletedEvent
             ? now.AddHours(cleanupOptions.Value.RetentionHours)
             : now.AddMinutes(cleanupOptions.Value.TemporaryRetentionMinutes);
-        while (true)
+        for (var attempt = 1; ; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
@@ -131,8 +132,14 @@ public sealed class NotificationSenderService(
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
                 ex is NpgsqlException { IsTransient: true } or TimeoutException or OperationCanceledException)
             {
-                logger.LogWarning(ex, "Notification acknowledgement deferred: outboxId={OutboxId}, message={MessageId}",
-                    item.OutboxId, sent.MessageId);
+                logger.LogWarning(ex, "Notification acknowledgement deferred: outboxId={OutboxId}, message={MessageId}, attempt={Attempt}",
+                    item.OutboxId, sent.MessageId, attempt);
+                if (attempt >= 5)
+                {
+                    logger.LogError("Notification acknowledgement failed repeatedly, will resend after lease: outboxId={OutboxId}", item.OutboxId);
+                    return;
+                }
+
                 await Task.Delay(PollInterval, cancellationToken);
             }
         }

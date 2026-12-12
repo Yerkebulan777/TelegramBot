@@ -8,13 +8,19 @@ public static class FileExistence
     public static async Task<List<string>> ExistingPathsAsync(
         IEnumerable<string> paths, TimeSpan perPathTimeout, CancellationToken cancellationToken)
     {
+        var pathList = paths.ToArray();
+        var existingFlags = new bool[pathList.Length];
+        await Parallel.ForEachAsync(
+            Enumerable.Range(0, pathList.Length),
+            new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = cancellationToken },
+            async (index, ct) => existingFlags[index] = await ExistsWithinAsync(pathList[index], perPathTimeout, ct));
+
         var existing = new List<string>();
-        foreach (var path in paths)
+        for (var i = 0; i < pathList.Length; i++)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (await ExistsWithinAsync(path, perPathTimeout, cancellationToken))
+            if (existingFlags[i])
             {
-                existing.Add(path);
+                existing.Add(pathList[i]);
             }
         }
 

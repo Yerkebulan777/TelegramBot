@@ -43,6 +43,11 @@ public class TelegramBotHostedService(
             SingleWriter = false,
         });
 
+    private const int MaxSeenUpdateIds = 4096;
+    private readonly HashSet<long> _seenUpdateIds = [];
+    private readonly Queue<long> _seenUpdateOrder = new();
+    private readonly object _seenUpdateGate = new();
+
     private static readonly TimeSpan UpdateDrainTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan UpdateCancelGrace = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan[] CommandSetupRetryBackoff =
@@ -180,45 +185,76 @@ public class TelegramBotHostedService(
     }
 
     /// <summary>
-    /// Фоновая задача: читает обновления из канала и обрабатывает их параллельно
-    /// через <see cref="Parallel.ForEachAsync"/> с ограничением <see cref="MaxConcurrentUpdates"/>.
+    /// Фоновая задача: читает обновления из канала и ставит их в per-user цепочки.
+    /// Глобальный семафор ограничивает число одновременно обрабатываемых обновлений,
+    /// а цепочка гарантирует порядок одного пользователя, не занимая слоты его очередью.
     /// </summary>
     private async Task ProcessUpdatesAsync(CancellationToken ct)
     {
+        using var globalSlots = new SemaphoreSlim(MaxConcurrentUpdates);
+        var tailsByUser = new Dictionary<long, Task>();
+        var tailsGate = new object();
+
+        async Task RunChainedAsync(Update update, Task previous, CancellationToken token)
+        {
+#pragma warning disable VSTHRD003 // Предшественник цепочки запущен не в этом контексте намеренно.
+            try { await previous; } catch { /* Предшественник уже залогировал свою ошибку. */ }
+#pragma warning restore VSTHRD003
+
+            try { await globalSlots.WaitAsync(token); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            catch (ObjectDisposedException) when (token.IsCancellationRequested) { return; }
+
+            try { await ProcessUpdateAsync(update, token); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // Shutdown.
+            }
+            catch (OperationCanceledException)
+            {
+                logger.LogWarning("Update {UpdateId} cancelled", update.Id);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Update {UpdateId} error", update.Id);
+            }
+            finally
+            {
+                try { _ = globalSlots.Release(); } catch (ObjectDisposedException) { /* shutdown race */ }
+            }
+        }
+
         try
         {
-            await Parallel.ForEachAsync(
-                _updateChannel.Reader.ReadAllAsync(ct),
-                new ParallelOptions
+            await foreach (var update in _updateChannel.Reader.ReadAllAsync(ct))
+            {
+                var userId = update.Message?.From?.Id ?? update.CallbackQuery?.From?.Id ?? 0;
+                lock (tailsGate)
                 {
-                    MaxDegreeOfParallelism = MaxConcurrentUpdates,
-                    CancellationToken = ct,
-                },
-                async (update, token) =>
-                {
-                    try
+                    _ = tailsByUser.TryGetValue(userId, out var previous);
+                    var current = RunChainedAsync(update, previous ?? Task.CompletedTask, ct);
+                    tailsByUser[userId] = current;
+                    _ = current.ContinueWith((completed, state) =>
                     {
-                        await ProcessUpdateAsync(update, token);
-                    }
-                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                    {
-                        // Shutdown while waiting for the per-user lock.
-                    }
-                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                    {
-                        // Отдельное обновление было отменено (например, таймаут) — логируем и продолжаем
-                        logger.LogWarning("Update {UpdateId} cancelled", update.Id);
-                    }
-                    catch (Exception ex)
-                    {
-                        logger.LogError(ex, "Update {UpdateId} error", update.Id);
-                    }
-                });
+                        var (key, task) = ((long, Task))state!;
+                        lock (tailsGate)
+                        {
+                            if (tailsByUser.TryGetValue(key, out var tail) && ReferenceEquals(tail, task))
+                            {
+                                _ = tailsByUser.Remove(key);
+                            }
+                        }
+                    }, (userId, current), TaskScheduler.Default);
+                }
+            }
+
+            Task[] pending;
+            lock (tailsGate) { pending = [.. tailsByUser.Values]; }
+            await Task.WhenAll(pending);
         }
         catch (OperationCanceledException)
         {
-            // Shutdown — нормальное завершение
-            logger.LogDebug("Parallel processing stopped (shutdown)");
+            logger.LogDebug("Chained processing stopped (shutdown)");
         }
     }
 
@@ -230,7 +266,7 @@ public class TelegramBotHostedService(
     /// </summary>
     private async Task ProcessUpdateAsync(Update update, CancellationToken ct)
     {
-        if (update.Message is { Text: not null, From: not null } message)
+        if (update.Message is { Text: not null, From: not null, Chat.Type: ChatType.Private } message)
         {
             logger.LogDebug("Update: id={UpdateId}, type={UpdateType}, input=Message", update.Id, update.Type);
 
@@ -246,6 +282,12 @@ public class TelegramBotHostedService(
         {
             _ = callback.Message
                 ?? throw new InvalidOperationException("CallbackQuery.Message is null.");
+
+            if (callback.Message.Chat.Type != ChatType.Private)
+            {
+                logger.LogDebug("Callback in non-private chat ignored: id={UpdateId}", update.Id);
+                return;
+            }
 
             logger.LogDebug("Update: id={UpdateId}, type={UpdateType}, input=CallbackQuery", update.Id, update.Type);
 
@@ -268,6 +310,21 @@ public class TelegramBotHostedService(
     /// </summary>
     public async Task HandleUpdateAsync(ITelegramBotClient bot, Update update, CancellationToken token)
     {
+        lock (_seenUpdateGate)
+        {
+            if (!_seenUpdateIds.Add(update.Id))
+            {
+                logger.LogDebug("Duplicate update dropped: id={UpdateId}", update.Id);
+                return;
+            }
+
+            _seenUpdateOrder.Enqueue(update.Id);
+            while (_seenUpdateOrder.Count > MaxSeenUpdateIds)
+            {
+                _seenUpdateIds.Remove(_seenUpdateOrder.Dequeue());
+            }
+        }
+
         try
         {
             await _updateChannel.Writer.WriteAsync(update, token);

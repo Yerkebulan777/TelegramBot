@@ -43,7 +43,9 @@ public static class Program
                     _=services.AddOptions<WorkerOptions>()
                         .Bind(context.Configuration.GetSection(WorkerOptions.SectionName))
                         .Validate(options => options.ProcessTimeoutMinutes > 0, "Worker:ProcessTimeoutMinutes must be greater than 0")
+                        .Validate(options => options.ProcessTimeoutMinutes <= 10080, "Worker:ProcessTimeoutMinutes must be at most 10080")
                         .Validate(options => options.MaxRetries >= 0, "Worker:MaxRetries must be greater than or equal to 0")
+                        .Validate(options => options.MaxRetries <= 100, "Worker:MaxRetries must be at most 100")
                         .Validate(options => options.RetryDelayBaseSeconds > 0, "Worker:RetryDelayBaseSeconds must be greater than 0")
                         .Validate(options => options.FallbackPollingIntervalSeconds >= 0, "Worker:FallbackPollingIntervalSeconds must be greater than or equal to 0")
                         .Validate(options => options.CleanupIntervalSeconds >= 0, "Worker:CleanupIntervalSeconds must be greater than or equal to 0")
@@ -64,7 +66,7 @@ public static class Program
                         .Bind(context.Configuration.GetSection(DialogDismisserOptions.SectionName))
                         .Validate(options => options.MaxDismissAttempts >= 0, "DialogDismisser:MaxDismissAttempts must be greater than or equal to 0")
                         .Validate(options => options.CloseButtonTexts is { Length: > 0 } buttonTexts && buttonTexts.All(text => !string.IsNullOrWhiteSpace(text)), "DialogDismisser:CloseButtonTexts must contain non-empty values")
-                        .Validate(options => options.ExclusionDialogTitles?.All(title => !string.IsNullOrWhiteSpace(title)) ?? false, "DialogDismisser:ExclusionDialogTitles must contain non-empty values")
+                        .Validate(options => options.ExclusionDialogTitles?.All(title => !string.IsNullOrWhiteSpace(title)) ?? true, "DialogDismisser:ExclusionDialogTitles must contain non-empty values")
                         .ValidateOnStart();
 
                     _=services.Configure<FileSystemOptions>(context.Configuration.GetSection(FileSystemOptions.SectionName));

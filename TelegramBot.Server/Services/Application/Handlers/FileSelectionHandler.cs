@@ -110,6 +110,12 @@ public sealed class FileSelectionHandler(
             return;
         }
 
+        if (!ValidatePathWithinRoot(session.RootPath, filePath, "file toggle", context))
+        {
+            await outputService.AnswerCallbackAsync(context, "⚠ Недопустимый путь.");
+            return;
+        }
+
         // Одиночный выбор на уровне проектов и тоггл на уровнях разделов/файлов — внутри перехода.
         _ = flow.ToggleFile(filePath);
 

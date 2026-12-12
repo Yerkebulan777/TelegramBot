@@ -181,8 +181,7 @@ public sealed class SessionManagementHandler(
             return;
         }
 
-        var command = (await sessionDataService.GetSessionsCommandsAsync(sessionId.Value, context.UserId))
-            .FirstOrDefault(c => c.CommandId == commandId);
+        var command = await sessionDataService.GetSessionCommandAsync(commandId, context.UserId, sessionId.Value);
         if (command is null)
         {
             return;
@@ -336,9 +335,11 @@ public sealed class SessionManagementHandler(
             return;
         }
 
-        var commands = await sessionDataService.GetSessionsCommandsAsync(selection.SessionId, context.UserId);
-        var command = commands.FirstOrDefault(c => c.CommandId == commandId && c.Command == selection.Filter
-            && c.Status is Statuses.Done or Statuses.Failed);
+        var command = await sessionDataService.GetSessionCommandAsync(commandId, context.UserId, selection.SessionId);
+        if (command is not null && (command.Command != selection.Filter || command.Status is not (Statuses.Done or Statuses.Failed)))
+        {
+            command = null;
+        }
         if (command is null)
         {
             await outputService.AnswerCallbackAsync(context, "⚠️ Команда уже активна или недоступна");

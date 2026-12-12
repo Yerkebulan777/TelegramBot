@@ -187,6 +187,25 @@ internal static partial class SqlQueries
             )
             SELECT COUNT(*)::int FROM deleted_sessions;";
 
+        internal const string PurgeNotificationOutboxByDeletedSession = @"
+            DELETE FROM NotificationOutbox
+            WHERE SessionId IN (
+                SELECT SessionId FROM Sessions WHERE Status = 'Deleted' AND CreatedAt < @CutoffUtc);";
+
+        internal const string PurgeTrackedMessagesByDeletedSession = @"
+            DELETE FROM TrackedMessages
+            WHERE SessionId IN (
+                SELECT SessionId FROM Sessions WHERE Status = 'Deleted' AND CreatedAt < @CutoffUtc);";
+
+        internal const string PurgeCommandsByDeletedSession = @"
+            DELETE FROM Commands
+            WHERE SessionId IN (
+                SELECT SessionId FROM Sessions WHERE Status = 'Deleted' AND CreatedAt < @CutoffUtc);";
+
+        internal const string PurgeDeletedSessions = @"
+            DELETE FROM Sessions
+            WHERE Status = 'Deleted' AND CreatedAt < @CutoffUtc;";
+
         internal const string NotifyCompletionOnce = @"
             WITH marked AS (
                 UPDATE Sessions
