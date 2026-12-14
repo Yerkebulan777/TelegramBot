@@ -40,8 +40,6 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
         AttributesToSkip = FileAttributes.ReparsePoint,
     };
 
-    private static readonly int _scanParallelism = 8;
-
     public InlineKeyboardMarkup GetSectionsView(UserSession session, string path)
     {
         return SelectionFlow.GetLevel(path, session.RootPath, _options.ProjectDirectoryName) switch
@@ -268,17 +266,10 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
         try
         {
             var root = new DirectoryInfo(rvtDir);
-            // Скан подпапок по сети ограничен задержкой, а не CPU, поэтому читаем их параллельно.
             return [.. root.EnumerateDirectories("*", _enumOptions)
                 .Where(s => !s.Name.Contains('#'))
-                .AsParallel().AsOrdered().WithDegreeOfParallelism(_scanParallelism)
                 .Select(s => (Path: s.FullName, Files: CollectRevitFiles(s)))
                 .Where(s => s.Files.Count > 0)];
-        }
-        catch (AggregateException ex) when (ex.InnerException is IOException or UnauthorizedAccessException)
-        {
-            logger.LogWarning(ex.InnerException, "Scan RVT subfolders fail: {RvtDir}", rvtDir);
-            return [];
         }
         catch (IOException ex)
         {
