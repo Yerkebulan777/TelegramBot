@@ -141,8 +141,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
 
         foreach (var candidate in candidates)
         {
-            // Кандидаты — либо .rvt-файлы, либо подпапки; Directory.Exists по сети на каждую кнопку лишний.
-            var isDirectory = !candidate.EndsWith(".rvt", StringComparison.OrdinalIgnoreCase);
+            var isDirectory = Directory.Exists(candidate);
             if (isDirectory)
             {
                 // It's a subfolder
