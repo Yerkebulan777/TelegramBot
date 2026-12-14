@@ -268,7 +268,8 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
             return [.. root.EnumerateDirectories("*", _enumOptions)
                 .Where(s => !s.Name.Contains('#'))
                 .Select(s => (Path: s.FullName, Files: CollectRevitFiles(s)))
-                .Where(s => s.Files.Count > 0)];
+                .Where(s => s.Files.Count > 0)
+                .OrderBy(s => Path.GetFileName(s.Path), StringComparer.OrdinalIgnoreCase)];
         }
         catch (IOException ex)
         {

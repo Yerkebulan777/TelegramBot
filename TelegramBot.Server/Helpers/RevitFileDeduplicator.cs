@@ -11,7 +11,7 @@ public static partial class RevitFileDeduplicator
     [GeneratedRegex(@"^( ?\(\d+\))*$")]
     private static partial Regex CopyTailPattern();
 
-    /// <summary>Порядок входного списка сохраняется; из копий остаётся самое короткое имя.</summary>
+    /// <summary>Результат отсортирован по имени файла; из копий остаётся самое короткое имя.</summary>
     public static List<string> Deduplicate(IReadOnlyCollection<string> files)
     {
         var originals = new List<string>();
@@ -31,7 +31,7 @@ public static partial class RevitFileDeduplicator
             kept.Add(path);
         }
 
-        return [.. files.Where(kept.Contains)];
+        return [.. kept.OrderBy(static path => Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)];
     }
 
     private static bool IsCopy(string name, string original)
