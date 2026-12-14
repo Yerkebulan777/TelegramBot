@@ -45,7 +45,7 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
                     return (ResultFileReadStatus.Invalid, null, "Plugin result file exceeds size limit");
                 }
 
-                using (var validationStream = PluginOutputFileRead.Open(path))
+                await using (var validationStream = PluginOutputFileRead.Open(path))
                 using (var reader = XmlReader.Create(validationStream))
                 {
                     var validationErrors = XmlContractValidator.ValidateResultFile(reader);
@@ -64,7 +64,7 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
                     }
                 }
 
-                using var stream = PluginOutputFileRead.Open(path);
+                await using var stream = PluginOutputFileRead.Open(path);
                 var result = (ResultFile)ResultFileSerializer.Deserialize(stream)!;
 
                 if (result.Status is ResultStatus.Done or ResultStatus.Failed or ResultStatus.Cancelled)
