@@ -1,7 +1,9 @@
 ; TelegramBot installer — Server and Worker as interactive Task Scheduler
 ; jobs (onlogon), not Windows Services. Why: Docs/ADR.md ADR-012.
 ;
-; Prerequisite (run before compiling this script):
+; Prerequisite (run before compiling this script). Delete Installer\publish first:
+; dotnet publish leaves assemblies the new version dropped behind, and a stale
+; Serilog*.dll shipped from there crashes Server and Worker at startup.
 ;   dotnet publish TelegramBot.Server\TelegramBot.Server.csproj -c Release -o Installer\publish\Server
 ;   dotnet publish TelegramBot.Worker\TelegramBot.Worker.csproj -c Release -o Installer\publish\Worker
 ;
@@ -10,9 +12,14 @@
 ; 72 h default would kill a long-running bot), and RestartOnFailure.
 
 #define AppName "TelegramBot"
+#define ServerDir "{app}\Server"
 #define ServerExe "TelegramBot.Server.exe"
+#define WorkerDir "{app}\Worker"
 #define WorkerExe "TelegramBot.Worker.exe"
+#define RootPathSetupDir "{app}\RootPathSetup"
 #define RootPathSetupExe "TelegramBot.RootPathSetup.exe"
+#define PostgresConnectionCheckDir "{app}\Tools\PostgresConnectionCheck"
+#define PostgresConnectionCheckExe "PostgresConnectionCheck.exe"
 #define ServerSvc "TelegramBotServer"
 #define WorkerSvc "TelegramBotWorker"
 
@@ -44,14 +51,14 @@ Name: "server"; Description: "TelegramBot Server"; Types: full server
 Name: "worker"; Description: "TelegramBot Worker"; Types: full worker
 
 [Files]
-Source: "publish\Server\*"; DestDir: "{app}\Server"; Components: server; Flags: recursesubdirs ignoreversion
-Source: "publish\Worker\*"; DestDir: "{app}\Worker"; Components: worker; Flags: recursesubdirs ignoreversion
-Source: "publish\RootPathSetup\*"; DestDir: "{app}\RootPathSetup"; Components: server; Flags: recursesubdirs ignoreversion
-Source: "publish\PostgresConnectionCheck\*"; DestDir: "{app}\Tools\PostgresConnectionCheck"; Flags: recursesubdirs ignoreversion
+Source: "publish\Server\*"; DestDir: "{#ServerDir}"; Components: server; Flags: recursesubdirs ignoreversion
+Source: "publish\Worker\*"; DestDir: "{#WorkerDir}"; Components: worker; Flags: recursesubdirs ignoreversion
+Source: "publish\RootPathSetup\*"; DestDir: "{#RootPathSetupDir}"; Components: server; Flags: recursesubdirs ignoreversion
+Source: "publish\PostgresConnectionCheck\*"; DestDir: "{#PostgresConnectionCheckDir}"; Flags: recursesubdirs ignoreversion
 Source: "..\docker-compose.yml"; DestDir: "{commonappdata}\TelegramBot\PostgreSQL"; Components: server; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\TelegramBot\Изменить рабочую папку"; Filename: "{app}\RootPathSetup\{#RootPathSetupExe}"; Components: server
+Name: "{autoprograms}\TelegramBot\Изменить рабочую папку"; Filename: "{#RootPathSetupDir}\{#RootPathSetupExe}"; Components: server
 
 [Code]
 var
@@ -298,11 +305,11 @@ begin
   WizardForm.StatusLabel.Caption := 'Настройка PostgreSQL в Docker Desktop...';
   Args := 'ensure';
   if WizardIsComponentSelected('server') then
-    Args := Args + ' --server ' + QuoteArg(ExpandConstant('{app}\Server'));
+    Args := Args + ' --server ' + QuoteArg(ExpandConstant('{#ServerDir}'));
   if WizardIsComponentSelected('worker') then
-    Args := Args + ' --worker ' + QuoteArg(ExpandConstant('{app}\Worker'));
+    Args := Args + ' --worker ' + QuoteArg(ExpandConstant('{#WorkerDir}'));
   if not RunAdminCommand(
-    '{app}\Tools\PostgresConnectionCheck\PostgresConnectionCheck.exe',
+    '{#PostgresConnectionCheckDir}\{#PostgresConnectionCheckExe}',
     Args,
     'Не удалось настроить PostgreSQL в Docker Desktop') then
     RaiseException('Установка остановлена: PostgreSQL не настроен. Запустите Docker Desktop и повторите Setup.');
@@ -317,8 +324,8 @@ var
   ResultCode, Answer: Integer;
 begin
   if WizardSilent then exit;
-  Helper := '{app}\Tools\PostgresConnectionCheck\PostgresConnectionCheck.exe';
-  ServerDir := ExpandConstant('{app}\Server');
+  Helper := '{#PostgresConnectionCheckDir}\{#PostgresConnectionCheckExe}';
+  ServerDir := ExpandConstant('{#ServerDir}');
   OutPath := ExpandConstant('{tmp}\admin.txt');
   while MsgBox('Администратор бота.' + #13#10#13#10 +
     'Откройте в Telegram своего бота, отправьте ему любое сообщение и нажмите ОК.' + #13#10#13#10 +
@@ -347,6 +354,63 @@ begin
   end;
 end;
 
+{ appsettings*.json are written by this script and the admin, not shipped — except
+  appsettings.json, which [Files] re-copies anyway. }
+function IsLocalSettings(const FileName: String): Boolean;
+var
+  Lower: String;
+begin
+  Lower := Lowercase(FileName);
+  Result := (Pos('appsettings', Lower) = 1) and (ExtractFileExt(Lower) = '.json');
+end;
+
+{ Upgrade: [Files] only overwrites what the new version ships, so anything a previous
+  version installed and this one dropped stays behind. A leftover Serilog*.dll is fatal
+  at startup: Serilog.Settings.Configuration loads every Serilog assembly next to the
+  exe, and one absent from the new deps.json fails to load.
+  MarkerExe: only a directory that holds it is ours, so nothing else gets wiped.
+  Empty for the subdirectories of an already verified one.
+  Files are removed one by one: DelTree blocks on a file in use, while this way a
+  process still tearing down after schtasks /end costs a bounded retry and no more. }
+procedure RemoveStaleFiles(const Dir, MarkerExe: String);
+var
+  FindRec: TFindRec;
+  Path: String;
+  Attempts: Integer;
+begin
+  if (MarkerExe <> '') and not FileExists(AddBackslash(Dir) + MarkerExe) then exit;
+  if not FindFirst(AddBackslash(Dir) + '*', FindRec) then exit;
+  try
+    repeat
+      { FindFirst yields "." and ".." here, and the tree under either is the parent. }
+      if (FindRec.Name = '.') or (FindRec.Name = '..') then
+        continue;
+      Path := AddBackslash(Dir) + FindRec.Name;
+      if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+      begin
+        { A junction or symlink to a directory leads outside the install directory:
+          neither the link nor its target is ours to remove. }
+        if (FindRec.Attributes and FILE_ATTRIBUTE_REPARSE_POINT) = 0 then
+        begin
+          RemoveStaleFiles(Path, '');
+          RemoveDir(Path);
+        end;
+      end
+      else if not IsLocalSettings(FindRec.Name) then
+      begin
+        Attempts := 0;
+        while not DeleteFile(Path) and (Attempts < 10) do
+        begin
+          Sleep(500);
+          Attempts := Attempts + 1;
+        end;
+      end;
+    until not FindNext(FindRec);
+  finally
+    FindClose(FindRec);
+  end;
+end;
+
 { Tear down previous registration so [Files] can overwrite locked exes.
   Quiet: missing service/task is a first install. After sc stop wait 2s for
   the SCM to release the exe handle (no polling). }
@@ -366,12 +430,16 @@ begin
     end;
     Exec(ExpandConstant('{sys}\schtasks.exe'), '/end /tn "{#ServerSvc}"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     Exec(ExpandConstant('{sys}\schtasks.exe'), '/delete /tn "{#ServerSvc}" /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    RemoveStaleFiles(ExpandConstant('{#ServerDir}'), '{#ServerExe}');
+    RemoveStaleFiles(ExpandConstant('{#RootPathSetupDir}'), '{#RootPathSetupExe}');
   end;
   if WizardIsComponentSelected('worker') then
   begin
     Exec(ExpandConstant('{sys}\schtasks.exe'), '/end /tn "{#WorkerSvc}"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     Exec(ExpandConstant('{sys}\schtasks.exe'), '/delete /tn "{#WorkerSvc}" /f', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    RemoveStaleFiles(ExpandConstant('{#WorkerDir}'), '{#WorkerExe}');
   end;
+  RemoveStaleFiles(ExpandConstant('{#PostgresConnectionCheckDir}'), '{#PostgresConnectionCheckExe}');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -388,7 +456,7 @@ begin
   Account := AccountPage.Values[0];
 
   if WizardIsComponentSelected('server') then
-    PatchJsonKey(ExpandConstant('{app}\Server\appsettings.Local.json'), 'Token', TelegramPage.Values[0]);
+    PatchJsonKey(ExpandConstant('{#ServerDir}\appsettings.Local.json'), 'Token', TelegramPage.Values[0]);
 
   if WizardIsComponentSelected('server') or WizardIsComponentSelected('worker') then
     EnsurePostgres;
@@ -397,10 +465,10 @@ begin
     ConfigureAdmin;
 
   if WizardIsComponentSelected('server') then
-    RegisterLogonTask('{#ServerSvc}', ExpandConstant('{app}\Server\{#ServerExe}'), Account, 'HighestAvailable');
+    RegisterLogonTask('{#ServerSvc}', ExpandConstant('{#ServerDir}\{#ServerExe}'), Account, 'HighestAvailable');
 
   if WizardIsComponentSelected('worker') then
-    RegisterLogonTask('{#WorkerSvc}', ExpandConstant('{app}\Worker\{#WorkerExe}'), Account, 'LeastPrivilege');
+    RegisterLogonTask('{#WorkerSvc}', ExpandConstant('{#WorkerDir}\{#WorkerExe}'), Account, 'LeastPrivilege');
 
   if WizardIsComponentSelected('server') or WizardIsComponentSelected('worker') then
     GrantAccess(ExpandConstant('{app}'), Account);

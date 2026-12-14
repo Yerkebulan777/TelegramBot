@@ -72,7 +72,7 @@ dotnet build TelegramBot.slnx -c Release
 
 Release Build Server сам вызывает `scripts\build-signed-installer.ps1` (отключить: `-p:BuildSignedInstaller=false`; на CI пропускается). Результат: `Installer\Output\TelegramBotSetup.exe`. CER: `%USERPROFILE%\Documents\TelegramBot-CodeSigning\TelegramBot-Internal-Code-Signing-<THUMBPRINT>.cer`.
 
-На целевом ПК: Docker Desktop, Setup от администратора. Мастер ставит Server/Worker, пишет `appsettings.Local.json`. При выборе Server, если `localhost:5432` ещё не отвечает рабочей строкой — копирует `docker-compose.yml` в `%ProgramData%\TelegramBot\PostgreSQL`, создаёт `.env` со случайным паролем (не перезаписывает) и поднимает PostgreSQL 18. Только Worker контейнер не поднимает. Нативный PostgreSQL Setup не ставит.
+На целевом ПК: Docker Desktop, Setup от администратора. Мастер ставит Server/Worker, пишет `appsettings.Local.json`. При переустановке удаляет из папок Server/Worker/RootPathSetup/Tools устаревшие файлы прошлых версий — всё, кроме `appsettings*.json`. При выборе Server, если `localhost:5432` ещё не отвечает рабочей строкой — копирует `docker-compose.yml` в `%ProgramData%\TelegramBot\PostgreSQL`, создаёт `.env` со случайным паролем (не перезаписывает) и поднимает PostgreSQL 18. Только Worker контейнер не поднимает. Нативный PostgreSQL Setup не ставит.
 
 Администратора Setup назначает во время установки: просит написать боту и подтвердить имя. Если этот шаг пропущен (или установка тихая), впишите `TelegramBot:AdminUserId` вручную и перезапустите Server: без администратора корневую папку через `/help` задать нельзя. Буква сетевого диска (`Z:\`) или UNC резолвится на машине Server; в Telegram UNC не показывается. Локальные диски не принимаются.
 
@@ -116,6 +116,7 @@ Get-Process TelegramBot.Server -ErrorAction SilentlyContinue
 | Задача есть, процесса нет, никто не залогинен | Logon-trigger ждёт интерактивный вход | Включить автологон под учёткой задачи |
 | Старая служба `TelegramBotServer` в SCM, события **7038** | leftover Windows Service с прошлых Setup; вход службы не умеет cached credentials и падает, если повреждён secure channel (`Test-ComputerSecureChannel` = False) | Удалить службу (`sc.exe delete TelegramBotServer`) и поставить актуальный Setup — задача планировщика этот вход не использует |
 | Процесс стартовал и сразу вышел | нет `appsettings.Local.json` / токена / Postgres | Логи `%USERPROFILE%\Documents\TelegramBot\Logs\Server`; Docker Desktop и контейнер `postgres_telegram` |
+| Процесс стартовал и сразу вышел, в логе `FileNotFoundException: Serilog.Sinks.Seq` (или другой `Serilog.*`) | рядом с exe осталась сборка от прошлой версии: Serilog загружает каждую `Serilog*.dll` из папки, даже если её нет в `deps.json` | Поставить актуальный Setup (удаляет устаревшие файлы) или удалить лишнюю `Serilog*.dll` из `Server`/`Worker` и запустить задачу |
 | Иконки в трее нет | процесс не запущен или сессия не интерактивная | `Get-Process TelegramBot.Server`; задача должна быть `InteractiveToken`. Жёлтая/красная иконка — БД или Telegram недоступны; меню → «Открыть логи» |
 | Бот не отвечает, в логе `[ERR]` на каждый апдейт с `FileNotFoundException: System.Runtime.Numerics` | .NET обновился, пока задачи работали: каталог старого рантайма удалён, ленивая загрузка сборки падает | Меню трея → «Перезапустить бота» (ADR-013) |
 

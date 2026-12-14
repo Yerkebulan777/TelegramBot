@@ -12,6 +12,11 @@
 
   <Target Name="Installer">
     <Error Condition="'$(IsccExe)' == '' OR !Exists('$(IsccExe)')" Text="ISCC.exe not found. Install Inno Setup 7 (C:\Program Files\Inno Setup 7\ISCC.exe) or 6 (C:\Program Files (x86)\Inno Setup 6\ISCC.exe), or pass /p:IsccExe=&lt;path&gt;." />
+
+    <!-- dotnet publish leaves assemblies the new version dropped behind, and Setup
+         ships them from here: a stale Serilog*.dll crashes Server/Worker at startup.
+         Same hygiene as scripts\build-signed-installer.ps1. -->
+    <RemoveDir Directories="$(MSBuildThisFileDirectory)publish" />
     <Exec Command="dotnet publish &quot;$(RepoRoot)TelegramBot.Server\TelegramBot.Server.csproj&quot; -c Release -p:BuildSignedInstaller=false -o &quot;$(MSBuildThisFileDirectory)publish\Server&quot;" />
     <Exec Command="dotnet publish &quot;$(RepoRoot)TelegramBot.Worker\TelegramBot.Worker.csproj&quot; -c Release -o &quot;$(MSBuildThisFileDirectory)publish\Worker&quot;" />
     <Exec Command="dotnet publish &quot;$(RepoRoot)TelegramBot.RootPathSetup\TelegramBot.RootPathSetup.csproj&quot; -c Release -o &quot;$(MSBuildThisFileDirectory)publish\RootPathSetup&quot;" />
