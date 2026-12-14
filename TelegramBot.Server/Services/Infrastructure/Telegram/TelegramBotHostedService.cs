@@ -25,18 +25,17 @@ public class TelegramBotHostedService(
     private const int MaxConcurrentUpdates = 10;
 
     /// <summary>
-    /// Размер буфера очереди обновлений. При пиковой нагрузке SDK может присылать
-    /// до 100 обновлений в одном batch. Буфер 200 гарантирует, что ни одно обновление
-    /// не будет потеряно, даже при временной задержке обработки.
+    /// Общий лимит принятых обновлений в канале, в цепочках и в обработке.
     /// </summary>
-    private const int ChannelCapacity = 200;
+    private const int MaxOutstandingUpdates = 200;
+    private readonly SemaphoreSlim _outstandingSlots = new(MaxOutstandingUpdates, MaxOutstandingUpdates);
 
     /// <summary>
     /// Канал для асинхронной очереди входящих обновлений.
     /// HandleUpdateAsync пишет, ProcessUpdatesAsync читает и обрабатывает параллельно.
     /// </summary>
     private readonly Channel<Update> _updateChannel = Channel.CreateBounded<Update>(
-        new BoundedChannelOptions(ChannelCapacity)
+        new BoundedChannelOptions(MaxOutstandingUpdates)
         {
             FullMode = BoundedChannelFullMode.Wait,
             SingleReader = true,
@@ -77,7 +76,7 @@ public class TelegramBotHostedService(
         var processingTask = ProcessUpdatesAsync(processingCts.Token);
 
         logger.LogInformation("Polling start: concurrency={MaxConcurrency}, capacity={Capacity}",
-            MaxConcurrentUpdates, ChannelCapacity);
+            MaxConcurrentUpdates, MaxOutstandingUpdates);
 
         var receiverOptions = new ReceiverOptions
         {
@@ -236,6 +235,7 @@ public class TelegramBotHostedService(
                     tailsByUser[userId] = current;
                     _ = current.ContinueWith((completed, state) =>
                     {
+                        _ = _outstandingSlots.Release();
                         var (key, task) = ((long, Task))state!;
                         lock (tailsGate)
                         {
@@ -254,6 +254,12 @@ public class TelegramBotHostedService(
         }
         catch (OperationCanceledException)
         {
+            // При остановке writer уже закрыт. Обновления из канала больше не попадут в цепочки.
+            while (_updateChannel.Reader.TryRead(out _))
+            {
+                _ = _outstandingSlots.Release();
+            }
+
             logger.LogDebug("Chained processing stopped (shutdown)");
         }
     }
@@ -303,10 +309,8 @@ public class TelegramBotHostedService(
     }
 
     /// <summary>
-    /// Быстро ставит обновление в очередь для параллельной обработки.
-    /// SDK вызывает этот метод для каждого обновления по очереди.
-    /// Благодаря немедленному возврату SDK может получать следующие обновления,
-    /// не дожидаясь завершения обработки текущего.
+    /// Ставит обновление в очередь для параллельной обработки.
+    /// SDK вызывает этот метод последовательно и ждёт свободного места при заполнении очереди.
     /// </summary>
     public async Task HandleUpdateAsync(ITelegramBotClient bot, Update update, CancellationToken token)
     {
@@ -325,9 +329,13 @@ public class TelegramBotHostedService(
             }
         }
 
+        var slotAcquired = false;
         try
         {
+            await _outstandingSlots.WaitAsync(token);
+            slotAcquired = true;
             await _updateChannel.Writer.WriteAsync(update, token);
+            slotAcquired = false; // После записи место освобождает читатель.
         }
         catch (ChannelClosedException ex)
         {
@@ -344,6 +352,13 @@ public class TelegramBotHostedService(
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Enqueue update {UpdateId} fail", update.Id);
+        }
+        finally
+        {
+            if (slotAcquired)
+            {
+                _ = _outstandingSlots.Release();
+            }
         }
     }
 

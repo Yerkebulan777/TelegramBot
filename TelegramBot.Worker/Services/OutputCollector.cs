@@ -16,15 +16,18 @@ public sealed class OutputCollector(ILogger<OutputCollector> logger)
     /// </summary>
     public void LogOutput(PendingCommand cmd, StringBuilder outputBuilder, StringBuilder errorBuilder, bool outputTruncated, bool errorTruncated)
     {
-        var outputText = Snapshot(outputBuilder);
-        if (outputText.Length > 0 && logger.IsEnabled(LogLevel.Debug))
+        if (logger.IsEnabled(LogLevel.Debug))
         {
-            var outputInfo = outputTruncated
-                ? $"{TruncateOutput(outputText)} [TRUNCATED: 64KB limit reached]"
-                : TruncateOutput(outputText);
+            var outputText = Snapshot(outputBuilder);
+            if (outputText.Length > 0)
+            {
+                var outputInfo = outputTruncated
+                    ? $"{TruncateOutput(outputText)} [TRUNCATED: 64KB limit reached]"
+                    : TruncateOutput(outputText);
 
-            logger.LogDebug("stdout: cmd={Cmd}, id={Id}, corr={CorrelationId}, trunc={Truncated}, out={Output}",
-                cmd.CommandText, cmd.CommandId, cmd.CorrelationId, outputTruncated, outputInfo);
+                logger.LogDebug("stdout: cmd={Cmd}, id={Id}, corr={CorrelationId}, trunc={Truncated}, out={Output}",
+                    cmd.CommandText, cmd.CommandId, cmd.CorrelationId, outputTruncated, outputInfo);
+            }
         }
 
         var errorText = Snapshot(errorBuilder);

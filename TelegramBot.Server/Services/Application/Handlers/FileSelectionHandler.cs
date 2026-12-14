@@ -1,5 +1,6 @@
 using TelegramBot.Core.Constants;
 using TelegramBot.Core.Models;
+using TelegramBot.Server.Services.Infrastructure.FileSystem;
 using TelegramBot.Server.Services.Infrastructure.Telegram;
 
 namespace TelegramBot.Server.Services.Application.Handlers;
@@ -8,7 +9,7 @@ public sealed class FileSelectionHandler(
     KeyboardBuilder keyboardBuilder,
     TelegramOutputService outputService,
     SlashCommandService slashCommandService,
-    TelegramBot.Server.Services.Infrastructure.FileSystem.FileSystemBrowser fileBrowser,
+    FileSystemBrowser fileBrowser,
     ILogger<FileSelectionHandler> logger) : CallbackHandlerBase(logger)
 {
     public override HashSet<string> SupportedPrefixes { get; } =
@@ -103,7 +104,8 @@ public sealed class FileSelectionHandler(
         var flow = session.Selection;
         session.FileSelectionMessageId = context.MessageId;
 
-        var filePath = fileBrowser.ResolveSelectionPath(session.RootPath, flow.CurrentPath, context.ParsedCallback.Argument);
+        var filePath = fileBrowser.ResolveSelectionPath(
+            session.RootPath, flow.CurrentPath, context.ParsedCallback.Argument, out var fileCandidates);
         if (string.IsNullOrEmpty(filePath))
         {
             await outputService.AnswerCallbackAsync(context, "⚠ Файл не найден.");
@@ -119,16 +121,19 @@ public sealed class FileSelectionHandler(
         // Одиночный выбор на уровне проектов и тоггл на уровнях разделов/файлов — внутри перехода.
         _ = flow.ToggleFile(filePath);
 
-        await ReRenderSelectionAsync(context, "");
+        await ReRenderSelectionAsync(context, "", fileCandidates);
     }
 
     /// <summary>
     /// Перестраивает selection-клавиатуру из текущего состояния сессии, обновляет
     /// сообщение и подтверждает callback. Общая механика toggle/select-all/open-folder.
     /// </summary>
-    private async Task ReRenderSelectionAsync(CallbackContext context, string ackText)
+    private async Task ReRenderSelectionAsync(
+        CallbackContext context, string ackText, IReadOnlyList<FileSystemBrowser.FileCandidate>? fileCandidates = null)
     {
-        var keyboard = keyboardBuilder.GetSelectionKeyboard(context.Session);
+        var keyboard = fileCandidates is null
+            ? keyboardBuilder.GetSelectionKeyboard(context.Session)
+            : FileSystemBrowser.BuildFilesKeyboard(context.Session, fileCandidates);
         await outputService.EditMessageReplyMarkupAsync(context.UserId, context.MessageId, keyboard);
         await outputService.AnswerCallbackAsync(context, ackText);
     }

@@ -159,8 +159,9 @@ internal static class PostgresCluster
         using var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Failed to start docker.exe.");
 
-        string standardOutput = await process.StandardOutput.ReadToEndAsync(cancellationToken);
-        string standardError = await process.StandardError.ReadToEndAsync(cancellationToken);
+        Task<string> standardOutput = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        Task<string> standardError = process.StandardError.ReadToEndAsync(cancellationToken);
+        string[] outputParts = await Task.WhenAll(standardOutput, standardError);
         await process.WaitForExitAsync(cancellationToken);
         if (process.ExitCode == 0)
         {
@@ -169,7 +170,7 @@ internal static class PostgresCluster
 
         string output = string.Join(
             Environment.NewLine,
-            new[] { standardOutput, standardError }.Where(static text => !string.IsNullOrWhiteSpace(text)));
+            outputParts.Where(static text => !string.IsNullOrWhiteSpace(text)));
         throw new InvalidOperationException(
             string.IsNullOrWhiteSpace(output)
                 ? $"docker exited with code {process.ExitCode}."

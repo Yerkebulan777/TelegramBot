@@ -40,20 +40,17 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
             return false;
         }
 
-        // Логируем ВСЕ найденные диалоги + их дочерние окна для диагностики
-        foreach (var hwndDlg in dialogs)
-        {
-            var info = WindowInfo.FromHandle(hwndDlg);
-            _logger.LogDebug("Dialog: {Info}", info);
-            WindowUtil.LogAllChildWindows(_logger, hwndDlg, $"DialogDismisser PID={processId}");
-        }
-
+        var debugEnabled = _logger.IsEnabled(LogLevel.Debug);
         var dismissed = false;
         var hasActionableDialog = false;
 
         foreach (var hwndDlg in dialogs)
         {
             var info = WindowInfo.FromHandle(hwndDlg);
+            if (debugEnabled)
+            {
+                _logger.LogDebug("Dialog: {Info}", info);
+            }
 
             if (IsExcluded(info.WindowTitle))
             {
@@ -62,10 +59,6 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
             }
 
             hasActionableDialog = true;
-
-            // Содержимое диалога — единственный способ понять, ЧТО Revit показал
-            // (у многих диалогов пустой заголовок, а Debug-уровень обычно выключен).
-            var content = DescribeDialogContent(hwndDlg);
 
             if (TryClickKnownDialogButton(hwndDlg, info.WindowTitle, out var dialogButton))
             {
@@ -91,7 +84,14 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
             }
             else
             {
-                _logger.LogWarning("Cannot dismiss dialog: {Info}, content={Content}", info, content);
+                if (_logger.IsEnabled(LogLevel.Warning))
+                {
+                    _logger.LogWarning("Cannot dismiss dialog: {Info}, content={Content}", info, DescribeDialogContent(hwndDlg));
+                }
+                if (debugEnabled)
+                {
+                    WindowUtil.LogAllChildWindows(_logger, hwndDlg, $"DialogDismisser PID={processId}");
+                }
             }
         }
 

@@ -40,11 +40,13 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
         AttributesToSkip = FileAttributes.ReparsePoint,
     };
 
+    internal readonly record struct FileCandidate(string Path, bool IsDirectory);
+
     public InlineKeyboardMarkup GetSectionsView(UserSession session, string path)
     {
         return SelectionFlow.GetLevel(path, session.RootPath, _options.ProjectDirectoryName) switch
         {
-            SelectionFlow.Level.Files => BuildFilesKeyboard(session, path),
+            SelectionFlow.Level.Files => BuildFilesKeyboard(session, GetFilesLevelCandidates(path)),
             SelectionFlow.Level.Sections => BuildSectionKeyboard(session, path),
             _ => BuildProjectKeyboard(path)
         };
@@ -55,21 +57,27 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
         return GetSectionFiles(path);
     }
 
-    public string? ResolveSelectionPath(string rootPath, string currentPath, string callbackArgument)
+    public string? ResolveSelectionPath(string rootPath, string currentPath, string callbackArgument) =>
+        ResolveSelectionPath(rootPath, currentPath, callbackArgument, out _);
+
+    internal string? ResolveSelectionPath(
+        string rootPath, string currentPath, string callbackArgument, out IReadOnlyList<FileCandidate>? fileCandidates)
     {
+        fileCandidates = null;
         if (string.IsNullOrWhiteSpace(callbackArgument))
         {
             return null;
         }
 
-        var candidates = SelectionFlow.GetLevel(currentPath, rootPath, _options.ProjectDirectoryName) switch
+        var level = SelectionFlow.GetLevel(currentPath, rootPath, _options.ProjectDirectoryName);
+        if (level == SelectionFlow.Level.Files)
         {
-            SelectionFlow.Level.Files => GetFilesLevelCandidates(currentPath),
-            SelectionFlow.Level.Sections => GetSectionFolders(currentPath),
-            _ => GetProjectFolders(currentPath)
-        };
+            fileCandidates = GetFilesLevelCandidates(currentPath);
+        }
 
-        return candidates.FirstOrDefault(c => string.Equals(CreateSelectionToken(c), callbackArgument, StringComparison.OrdinalIgnoreCase));
+        var paths = fileCandidates?.Select(static candidate => candidate.Path)
+            ?? (level == SelectionFlow.Level.Sections ? GetSectionFolders(currentPath) : GetProjectFolders(currentPath));
+        return paths.FirstOrDefault(path => string.Equals(CreateSelectionToken(path), callbackArgument, StringComparison.OrdinalIgnoreCase));
     }
 
     public InlineKeyboardMarkup BuildProjectKeyboard(string path, string callbackPrefix = CallbackPrefixes.OpenFolder)
@@ -130,31 +138,29 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
     /// то отображаются кнопки подпапок (📁/✅) и кнопки файлов верхнего уровня (🔵/✅),
     /// иначе отображаются только файлы верхнего уровня или файлы из подпапки.
     /// </summary>
-    private InlineKeyboardMarkup BuildFilesKeyboard(UserSession session, string path)
+    internal static InlineKeyboardMarkup BuildFilesKeyboard(UserSession session, IReadOnlyList<FileCandidate> candidates)
     {
         var selected = session.Selection.SelectedFiles;
-        var candidates = GetFilesLevelCandidates(path);
         var buttons = new List<List<InlineKeyboardButton>>(candidates.Count + 3)
         {
             new() { InlineKeyboardButton.WithCallbackData("⬅️ Назад", CallbackPrefixes.OpenFolder) }
         };
 
-        foreach (var candidate in candidates)
+        foreach (var (path, isDirectory) in candidates)
         {
-            var isDirectory = Directory.Exists(candidate);
             if (isDirectory)
             {
                 // It's a subfolder
-                var prefix = candidate.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                var prefix = path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
                 var hasSelection = selected.Any(file => file.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
-                var label = $"{(hasSelection ? "✅ " : "📁 ")}{Path.GetFileName(candidate)}";
-                buttons.Add([InlineKeyboardButton.WithCallbackData(label, $"{CallbackPrefixes.OpenFolder}{CreateSelectionToken(candidate)}")]);
+                var label = $"{(hasSelection ? "✅ " : "📁 ")}{Path.GetFileName(path)}";
+                buttons.Add([InlineKeyboardButton.WithCallbackData(label, $"{CallbackPrefixes.OpenFolder}{CreateSelectionToken(path)}")]);
             }
             else
             {
                 // It's a file
-                var label = $"{(selected.Contains(candidate) ? "✅ " : "🔵 ")}{Path.GetFileName(candidate)}";
-                buttons.Add([InlineKeyboardButton.WithCallbackData(label, $"{CallbackPrefixes.File}{CreateSelectionToken(candidate)}")]);
+                var label = $"{(selected.Contains(path) ? "✅ " : "🔵 ")}{Path.GetFileName(path)}";
+                buttons.Add([InlineKeyboardButton.WithCallbackData(label, $"{CallbackPrefixes.File}{CreateSelectionToken(path)}")]);
             }
         }
 
@@ -220,9 +226,9 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
     /// Получает кандидатов на уровне Files: субпапки 01_RVT и файлы верхнего уровня.
     /// Если мы находимся в подпапке 01_RVT, возвращает файлы из этой подпапки.
     /// </summary>
-    private List<string> GetFilesLevelCandidates(string currentPath)
+    private List<FileCandidate> GetFilesLevelCandidates(string currentPath)
     {
-        var result = new List<string>();
+        var result = new List<FileCandidate>();
 
         // Check if currentPath is inside a subfolder of 01_RVT
         var parent = Path.GetDirectoryName(currentPath);
@@ -231,19 +237,19 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
         if (parent != null && string.Equals(parentDir, _options.RvtDirectoryName, StringComparison.OrdinalIgnoreCase))
         {
             // We're inside a subfolder of 01_RVT, return only files from this subfolder
-            result.AddRange(GetSectionFiles(currentPath));
+            result.AddRange(GetSectionFiles(currentPath).Select(static path => new FileCandidate(path, IsDirectory: false)));
         }
         else
         {
             // We're at the section level, add valid subfolders and ONLY top-level files
             var subfolders = GetValidSubfolders(currentPath);
-            result.AddRange(subfolders.Select(s => s.Path));
+            result.AddRange(subfolders.Select(static folder => new FileCandidate(folder.Path, IsDirectory: true)));
 
             var rvtDir = Path.Combine(currentPath, _options.RvtDirectoryName);
             if (Directory.Exists(rvtDir))
             {
                 var topLevelFiles = RevitFileDeduplicator.Deduplicate(CollectRevitFiles(new DirectoryInfo(rvtDir)));
-                result.AddRange(topLevelFiles);
+                result.AddRange(topLevelFiles.Select(static path => new FileCandidate(path, IsDirectory: false)));
             }
         }
 

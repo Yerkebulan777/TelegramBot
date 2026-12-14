@@ -22,7 +22,7 @@ public sealed class LlmClient(IOptions<LlmOptions> options, ILogger<LlmClient> l
 
     private static HttpClient CreateClient(LlmOptions options)
     {
-        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds) };
+        var client = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", options.ApiKey);
         return client;
     }
@@ -46,33 +46,45 @@ public sealed class LlmClient(IOptions<LlmOptions> options, ILogger<LlmClient> l
         string answer = string.Empty;
         for (int attempt = 1; ; attempt++)
         {
+            using var attemptTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            attemptTimeout.CancelAfter(TimeSpan.FromSeconds(_options.TimeoutSeconds));
+
             try
             {
-                using var content = new StringContent(requestJson, Encoding.UTF8, "application/json");
-                using HttpResponseMessage response = await _httpClient.PostAsync(_options.Endpoint, content, cancellationToken);
-
-                if (!response.IsSuccessStatusCode)
+                using var request = new HttpRequestMessage(HttpMethod.Post, _options.Endpoint)
                 {
-                    logger.LogWarning("LLM call failed: status={Status}, attempt={Attempt}",
-                        (int)response.StatusCode, attempt);
+                    Content = new StringContent(requestJson, Encoding.UTF8, "application/json"),
+                };
+                using HttpResponseMessage response = await _httpClient.SendAsync(
+                    request, HttpCompletionOption.ResponseHeadersRead, attemptTimeout.Token);
 
-                    if ((int)response.StatusCode is 429 or >= 500 && attempt == 1)
-                    {
-                        await Task.Delay(TimeSpan.FromSeconds(2 * attempt), cancellationToken);
-                        continue;
-                    }
-
-                    throw new InvalidOperationException($"Сервис ИИ недоступен (HTTP {(int)response.StatusCode}).");
+                if (response.IsSuccessStatusCode)
+                {
+                    answer = ParseAnswer(await ReadBoundedAsync(response, attemptTimeout.Token));
+                    break;
                 }
 
-                answer = ParseAnswer(await ReadBoundedAsync(response, cancellationToken));
-                break;
+                var status = (int)response.StatusCode;
+                logger.LogWarning("LLM call failed: status={Status}, attempt={Attempt}", status, attempt);
+                if (attempt != 1 || status is not (429 or >= 500))
+                {
+                    throw new InvalidOperationException($"Сервис ИИ недоступен (HTTP {status}).");
+                }
             }
-            catch (HttpRequestException ex) when (attempt == 1)
+            catch (OperationCanceledException ex) when (attemptTimeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                throw new InvalidOperationException("Истекло время ожидания ответа сервиса ИИ.", ex);
+            }
+            catch (Exception ex) when (attempt == 1 && ex is HttpRequestException or IOException)
             {
                 logger.LogWarning("LLM transport error, retrying: error={Error}", ex.Message);
-                await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
             }
+            catch (IOException ex)
+            {
+                throw new HttpRequestException("Не удалось прочитать ответ сервиса ИИ.", ex);
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
         }
 
         startedAt.Stop();
@@ -101,14 +113,25 @@ public sealed class LlmClient(IOptions<LlmOptions> options, ILogger<LlmClient> l
     private static async Task<string> ReadBoundedAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        using var reader = new StreamReader(stream);
-        var buffer = new char[MaxResponseChars + 1];
-        var read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken);
-        if (read > MaxResponseChars)
-        {
-            throw new InvalidOperationException("Сервис ИИ вернул слишком большой ответ.");
-        }
+        using var reader = new StreamReader(stream, leaveOpen: true);
+        var buffer = new char[4096];
+        var result = new StringBuilder();
 
-        return new string(buffer, 0, read);
+        while (true)
+        {
+            var remaining = MaxResponseChars - result.Length;
+            // Один дополнительный символ отличает конец ответа на лимите от превышения.
+            var read = await reader.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, remaining + 1)), cancellationToken);
+            if (read == 0)
+            {
+                return result.ToString();
+            }
+            if (read > remaining)
+            {
+                throw new InvalidOperationException("Сервис ИИ вернул слишком большой ответ.");
+            }
+
+            _ = result.Append(buffer, 0, read);
+        }
     }
 }
