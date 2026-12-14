@@ -28,6 +28,30 @@ public sealed class RootPathDataService(
         return long.TryParse(value, out var userId) && userId > 0 ? userId : null;
     }
 
+    /// <summary>
+    /// Занимает свободное место администратора: первый написавший боту — администратор.
+    /// Условие «список доступа пуст» проверяет вызывающий (CommandAppService).
+    /// </summary>
+    public async Task<bool> TryClaimAdministrationAsync(long userId, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await using var conn = await CreateOpenConnectionAsync(cancellationToken);
+
+            // Существующая запись не перезаписывается: при одновременных первых сообщениях остаётся один.
+            _ = await conn.ExecuteAsync(new CommandDefinition(
+                SqlQueries.RuntimeSettings.InsertRootPathAdministratorUserId,
+                new { UserId = userId },
+                cancellationToken: cancellationToken));
+            return await GetRootPathAdministratorUserIdAsync(cancellationToken) == userId;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Failed to claim root path administrator: user={UserId}", userId);
+            return false;
+        }
+    }
+
     public async Task<RootPathUpdateResult> SetRootPathAsync(string rootPath, long updatedByUserId, CancellationToken cancellationToken = default)
     {
         try
@@ -45,13 +69,10 @@ public sealed class RootPathDataService(
                 transaction: tx,
                 cancellationToken: cancellationToken));
 
-            // Администратор задаётся только конфигурацией (сидится при старте Server);
-            // первый обратившийся админом не становится.
-            if (administratorValue is null)
-            {
-                return RootPathUpdateResult.NotAdministrator;
-            }
-            else if (!long.TryParse(administratorValue, out var administratorUserId) || administratorUserId != updatedByUserId)
+            // Администратор — первый написавший боту (TryClaimAdministrationAsync) или конфигурация
+            // (сидится при старте Server); отправивший путь админом не становится.
+            if (administratorValue is null
+                || !long.TryParse(administratorValue, out var administratorUserId) || administratorUserId != updatedByUserId)
             {
                 return RootPathUpdateResult.NotAdministrator;
             }

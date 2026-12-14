@@ -25,7 +25,7 @@ Telegram → Session + Commands (1 tx)
 Priority (меньше = раньше): PDF/DWG (1) → NWC (2) → IFC/RESAVE (3) → DATA/VRPACK (4) → остальное (5).  
 `Partition = "file:" + md5(lower(FilePath))` — одна команда на partition.
 
-Корень: `RuntimeSettings.root_path` (+ admin user id). Admin — `TelegramBot:AdminUserId` (записывает Setup, Server при старте переносит в `RuntimeSettings`); если он не задан, администратора нет и смену корня запрещает всем fail-closed (задать админа можно только конфигом при старте Server). Ошибка чтения admin → отказ смены корня (fail-closed). Буква диска/`UNC` → `UncPathResolver`; в Telegram UNC не показывается. Снимок пишется в `Commands.RootPath`. `RootPathSetup` кладёт заявку на 30 мин; активный путь меняет только подтверждение admin в `/help`.
+Корень: `RuntimeSettings.root_path` (+ admin user id). Admin — строка `root_path_admin_user_id`: пока её нет и `AllowedUserIds` пуст, её занимает первый написавший боту в личку — автоматически, без подтверждения (`TryAdmitAsync` → `RootPathDataService.TryClaimAdministrationAsync`: `INSERT … ON CONFLICT DO NOTHING` + чтение записанного значения; ADR-016). `TelegramBot:AdminUserId` главнее: Server при каждом старте переносит значение в `RuntimeSettings`. Пока admin не назначен, смену корня запрещает всем fail-closed; отправивший путь админом не становится. Ошибка чтения admin → отказ смены корня (fail-closed). Буква диска/`UNC` → `UncPathResolver`; в Telegram UNC не показывается. Снимок пишется в `Commands.RootPath`. `RootPathSetup` кладёт заявку на 30 мин; активный путь меняет только подтверждение admin в `/help`.
 
 ## 2. Claim
 

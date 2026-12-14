@@ -30,7 +30,9 @@ public sealed class CommandAppService(
         var username = sender.Username ?? sender.FirstName;
 
         // Decide admission before tracking performs any database I/O.
-        var admitted = await TryAdmitAsync(userId, username);
+        // Сообщение из очереди Telegram, ожидавшее старта сервера, администратором не делает.
+        var isFresh = DateTime.UtcNow - message.Date.ToUniversalTime() < TimeSpan.FromMinutes(5);
+        var admitted = await TryAdmitAsync(userId, username, canClaimAdministration: isFresh);
         if (!admitted)
         {
             return;
@@ -127,7 +129,7 @@ public sealed class CommandAppService(
     }
 
     /// <summary>Общие входные гейты для сообщений и коллбэков: rate limit, список доступа, анонимность.</summary>
-    private async Task<bool> TryAdmitAsync(long userId, string? username)
+    private async Task<bool> TryAdmitAsync(long userId, string? username, bool canClaimAdministration = false)
     {
         if (!rateLimiter.IsAllowed(userId, out var shouldNotify))
         {
@@ -141,9 +143,17 @@ public sealed class CommandAppService(
             return false;
         }
 
+        // Безликий аккаунт отсекается до назначения администратора и до «Нет доступа».
+        if (string.IsNullOrWhiteSpace(username))
+        {
+            await RejectAnonymousAsync(userId);
+            return false;
+        }
+
         var allowedUserIds = botOptions.Value.AllowedUserIds;
         if (!allowedUserIds.Contains(userId)
-            && !await rootPathProvider.IsAdministratorAsync(userId))
+            && !await rootPathProvider.IsAdministratorAsync(userId)
+            && !await TryClaimAdministrationAsync(userId, canClaimAdministration))
         {
             logger.LogWarning("User not in allow list: {UserId}", userId);
             _ = await messageTrackingService.TrackAsync(
@@ -153,12 +163,27 @@ public sealed class CommandAppService(
             return false;
         }
 
-        if (string.IsNullOrWhiteSpace(username))
+        return true;
+    }
+
+    /// <summary>
+    /// Пока администратор не назначен и список доступа пуст, его место занимает первый
+    /// написавший боту в личку — автоматически, без подтверждения (ADR-016).
+    /// </summary>
+    private async Task<bool> TryClaimAdministrationAsync(long userId, bool eligible)
+    {
+        // Список доступа непустой: администратора задаёт конфигурация, не первый написавший.
+        if (!eligible || botOptions.Value.AllowedUserIds.Length > 0)
         {
-            await RejectAnonymousAsync(userId);
             return false;
         }
 
+        if (!await rootPathProvider.TryClaimAdministrationAsync(userId))
+        {
+            return false;
+        }
+
+        logger.LogInformation("Root path administrator claimed by first message: user={UserId}", userId);
         return true;
     }
 

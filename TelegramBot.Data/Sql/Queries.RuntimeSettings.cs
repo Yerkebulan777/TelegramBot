@@ -17,12 +17,13 @@ internal static partial class SqlQueries
         internal const string LockRootPathAdministration = @"
             SELECT pg_advisory_xact_lock(hashtext('runtime_settings_root_path_admin'));";
 
+        // Место администратора занимает первый написавший боту; существующая запись не трогается.
         internal const string InsertRootPathAdministratorUserId = @"
             INSERT INTO RuntimeSettings (SettingKey, SettingValue, UpdatedByUserId)
             VALUES ('root_path_admin_user_id', @UserId::TEXT, @UserId)
             ON CONFLICT (SettingKey) DO NOTHING;";
 
-        // ID из конфигурации (Setup) главнее того, что уже записан.
+        // ID из конфигурации главнее того, что записал первый написавший.
         internal const string UpsertRootPathAdministratorUserId = @"
             INSERT INTO RuntimeSettings (SettingKey, SettingValue, UpdatedByUserId)
             VALUES ('root_path_admin_user_id', @UserId::TEXT, @UserId)

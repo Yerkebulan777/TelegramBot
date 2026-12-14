@@ -61,6 +61,12 @@ public sealed class RootPathProvider(
         }
     }
 
+    /// <summary>Первый написавший боту занимает место администратора, пока оно свободно.</summary>
+    public Task<bool> TryClaimAdministrationAsync(long userId, CancellationToken cancellationToken = default)
+    {
+        return rootPathDataService.TryClaimAdministrationAsync(userId, cancellationToken);
+    }
+
     public async Task<RootPathUpdateResult> SetRootPathAsync(string rootPath, long updatedByUserId, CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken);

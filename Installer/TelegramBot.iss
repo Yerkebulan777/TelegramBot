@@ -315,45 +315,6 @@ begin
     RaiseException('Установка остановлена: PostgreSQL не настроен. Запустите Docker Desktop и повторите Setup.');
 end;
 
-{ Администратор пишет боту, помощник читает его ID. Только после остановки старого
-  Server: пока он работает, сообщения забирает его polling. }
-procedure ConfigureAdmin;
-var
-  Helper, ServerDir, OutPath, Reason: String;
-  Lines: TArrayOfString;
-  ResultCode, Answer: Integer;
-begin
-  if WizardSilent then exit;
-  Helper := '{#PostgresConnectionCheckDir}\{#PostgresConnectionCheckExe}';
-  ServerDir := ExpandConstant('{#ServerDir}');
-  OutPath := ExpandConstant('{tmp}\admin.txt');
-  while MsgBox('Администратор бота.' + #13#10#13#10 +
-    'Откройте в Telegram своего бота, отправьте ему любое сообщение и нажмите ОК.' + #13#10#13#10 +
-    'Отмена — пропустить: администратор не изменится.', mbInformation, MB_OKCANCEL) = IDOK do
-  begin
-    DeleteFile(OutPath);
-    if not Exec(ExpandConstant(Helper), 'find-admin ' + QuoteArg(ServerDir) + ' ' + QuoteArg(OutPath),
-      '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-      ResultCode := -1;
-
-    if (ResultCode = 0) and LoadStringsFromFile(OutPath, Lines) and (GetArrayLength(Lines) >= 2) then
-    begin
-      Answer := MsgBox('Назначить администратором?' + #13#10#13#10 + Lines[1] + #13#10 + 'ID ' + Lines[0],
-        mbConfirmation, MB_YESNOCANCEL);
-      if Answer = IDNO then continue;
-      if Answer = IDYES then
-        RunAdminCommand(Helper, 'set-admin ' + QuoteArg(ServerDir) + ' ' + Lines[0],
-          'Не удалось сохранить администратора');
-      exit;
-    end;
-
-    Reason := 'Не удалось получить ID.';
-    if LoadStringsFromFile(OutPath, Lines) and (GetArrayLength(Lines) > 0) then
-      Reason := Lines[0];
-    MsgBox(Reason, mbError, MB_OK);
-  end;
-end;
-
 { appsettings*.json are written by this script and the admin, not shipped — except
   appsettings.json, which [Files] re-copies anyway. }
 function IsLocalSettings(const FileName: String): Boolean;
@@ -460,9 +421,6 @@ begin
 
   if WizardIsComponentSelected('server') or WizardIsComponentSelected('worker') then
     EnsurePostgres;
-
-  if WizardIsComponentSelected('server') then
-    ConfigureAdmin;
 
   if WizardIsComponentSelected('server') then
     RegisterLogonTask('{#ServerSvc}', ExpandConstant('{#ServerDir}\{#ServerExe}'), Account, 'HighestAvailable');

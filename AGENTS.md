@@ -48,7 +48,7 @@ Telegram SDK → Channel (200) → Parallel.ForEachAsync (max 10)
 → SessionManager (per-user lock) → SlashCommand / CallbackDispatcher → CallbackHandlerBase
 ```
 
-Разные пользователи параллельно, один — последовательно. Access check (`TryAdmitAsync`: rate limit + allowlist; пустой allowlist — только администратор) действует для всех сообщений и callback.
+Разные пользователи параллельно, один — последовательно. Access check (`TryAdmitAsync`: rate limit + allowlist; пустой allowlist — только администратор; пока администратор не назначен и allowlist пуст, первый написавший в личку занимает его место без подтверждения — ADR-016) действует для всех сообщений и callback.
 
 Handlers: `FileSelection`, `CommandToggle`, `CommandSelection`, `SessionManagement`, `RootPath`, `ProjectCleanup`. Prefixes — `CallbackPrefixes`.
 
