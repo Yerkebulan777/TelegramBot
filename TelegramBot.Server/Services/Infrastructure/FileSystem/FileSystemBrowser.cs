@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Options;
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -41,35 +40,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
         AttributesToSkip = FileAttributes.ReparsePoint,
     };
 
-    // Один клик по разделу вызывает несколько сканов ФС (токен, список, "Выбрать все"); по сети это секунды.
-    // shortcut: кеш в памяти на 30 с без инвалидации, при необходимости точности — вынести TTL в FileSystemOptions.
-    private static readonly TimeSpan _scanCacheTtl = TimeSpan.FromSeconds(30);
     private static readonly int _scanParallelism = 8;
-    private readonly ConcurrentDictionary<string, (DateTime ExpiresUtc, List<string> Files)> _scanCache = new(StringComparer.OrdinalIgnoreCase);
-
-    private List<string> Cached(string kind, string path, Func<string, List<string>> scan)
-    {
-        var key = $"{kind}|{path}";
-        var now = DateTime.UtcNow;
-        if (_scanCache.TryGetValue(key, out var entry) && entry.ExpiresUtc > now)
-        {
-            return [.. entry.Files];
-        }
-
-        var files = scan(path);
-        // Пустой результат не кешируем: это может быть сбой шары (IO-ошибка → []), а не пустой раздел.
-        if (files.Count > 0)
-        {
-            _scanCache[key] = (now + _scanCacheTtl, files);
-        }
-
-        foreach (var stale in _scanCache.Where(kv => kv.Value.ExpiresUtc <= now).Select(kv => kv.Key))
-        {
-            _ = _scanCache.TryRemove(stale, out _);
-        }
-
-        return [.. files];
-    }
 
     public InlineKeyboardMarkup GetSectionsView(UserSession session, string path)
     {
@@ -252,10 +223,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
     /// Получает кандидатов на уровне Files: субпапки 01_RVT и файлы верхнего уровня.
     /// Если мы находимся в подпапке 01_RVT, возвращает файлы из этой подпапки.
     /// </summary>
-    private List<string> GetFilesLevelCandidates(string currentPath) =>
-        Cached("candidates", currentPath, ScanFilesLevelCandidates);
-
-    private List<string> ScanFilesLevelCandidates(string currentPath)
+    private List<string> GetFilesLevelCandidates(string currentPath)
     {
         var result = new List<string>();
 
@@ -334,10 +302,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
     ///    Если они есть — возвращаются они И файлы из всех валидных подпапок (дедуплицированные вместе).
     /// 3. Если файлов верхнего уровня нет — возвращаются файлы из всех валидных подпапок.
     /// </summary>
-    private List<string> GetSectionFiles(string sectionPath) =>
-        Cached("section", sectionPath, ScanSectionFiles);
-
-    private List<string> ScanSectionFiles(string sectionPath)
+    private List<string> GetSectionFiles(string sectionPath)
     {
         // Check if sectionPath is actually a subfolder inside 01_RVT
         var parentDir = Path.GetDirectoryName(sectionPath);
