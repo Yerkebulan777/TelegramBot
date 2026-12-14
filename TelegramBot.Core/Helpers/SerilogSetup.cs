@@ -12,7 +12,7 @@ namespace TelegramBot.Core.Helpers;
 public static class SerilogSetup
 {
     private const long LogFileSizeLimitBytes = 50 * 1024 * 1024;
-    private const int RetainedFileCountLimit = 5;
+    private static readonly TimeSpan RetainedFileTimeLimit = TimeSpan.FromDays(3);
     private static readonly TimeSpan FlushToDiskInterval = TimeSpan.FromSeconds(1);
 
     /// <summary>Дефолтный базовый путь для логов: %USERPROFILE%\Documents\TelegramBot\Logs.</summary>
@@ -53,7 +53,8 @@ public static class SerilogSetup
         return loggerConfiguration.WriteTo.File(
             GetLogPath(subfolder, logBasePath),
             rollingInterval: RollingInterval.Day,
-            retainedFileCountLimit: RetainedFileCountLimit,
+            retainedFileCountLimit: null, // по умолчанию 31; иначе при size-roll старые файлы удалялись бы по количеству, а не по возрасту
+            retainedFileTimeLimit: RetainedFileTimeLimit,
             fileSizeLimitBytes: LogFileSizeLimitBytes,
             rollOnFileSizeLimit: true,
             shared: true,
