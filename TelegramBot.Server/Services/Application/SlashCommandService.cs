@@ -429,7 +429,8 @@ public sealed class SlashCommandService(
         try
         {
             var buffer = new char[_llmOptions.MaxContextChars];
-            await using var stream = new FileStream(dataPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            await using var stream = new FileStream(dataPath, FileMode.Open, FileAccess.Read, FileShare.Read,
+                bufferSize: 4096, options: FileOptions.Asynchronous);
             using var reader = new StreamReader(stream);
             var read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken);
             dataContext = new string(buffer, 0, read);
