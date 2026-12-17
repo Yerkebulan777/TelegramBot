@@ -47,12 +47,13 @@ public sealed class SelectionFlow
     public sealed record JobSubmission(IReadOnlyList<string> Commands, IReadOnlyList<string> Files);
 
     /// <summary>Результат перехода подтверждения.</summary>
-    public sealed record ConfirmOutcome(ConfirmOutcomeKind Kind, JobSubmission? Submission = null);
+    public sealed record ConfirmOutcome(
+        ConfirmOutcomeKind Kind, JobSubmission? Submission = null, Action? UndoNavigation = null);
 
     private readonly HashSet<string> _selectedFiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _selectedSections = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Queue<string> _sectionQueue = new();
-    private int _queueTotal;
+    private string[] _sections = [];
+    private int _sectionIndex = -1;
     private readonly List<string> _pendingCommands = [];
     private readonly string _projectDirectoryName;
     private readonly string _rvtDirectoryName;
@@ -83,7 +84,7 @@ public sealed class SelectionFlow
     /// («Далее (n/m)»), иначе отправляет задание.
     /// </summary>
     public string ConfirmButtonText =>
-        _sectionQueue.Count > 0 ? $"➡️ Далее ({_queueTotal - _sectionQueue.Count}/{_queueTotal})" : ButtonTexts.Confirm;
+        HasNextSection ? $"➡️ Далее ({_sectionIndex + 1}/{_sections.Length})" : ButtonTexts.Confirm;
 
     /// <summary>Текущий уровень навигации.</summary>
     public Level CurrentLevel => GetLevel(CurrentPath, _rootPath, _projectDirectoryName);
@@ -130,12 +131,6 @@ public sealed class SelectionFlow
 
         _pendingCommands.Add(code);
         return true;
-    }
-
-    /// <summary>Снимает выбор всех команд.</summary>
-    public void ClearCommands()
-    {
-        _pendingCommands.Clear();
     }
 
     /// <summary>Применяет выбранные команды и начинает выбор файлов с корня. False — команд нет.</summary>
@@ -259,9 +254,14 @@ public sealed class SelectionFlow
                 return new ConfirmOutcome(ConfirmOutcomeKind.BlockedNoProject);
             }
 
+            var previousPath = CurrentPath;
             CurrentPath = Path.Combine(selectedProject, _projectDirectoryName);
             _selectedFiles.Clear();
-            return new ConfirmOutcome(ConfirmOutcomeKind.Advanced);
+            return new ConfirmOutcome(ConfirmOutcomeKind.Advanced, UndoNavigation: () =>
+            {
+                CurrentPath = previousPath;
+                _selectedFiles.Add(selectedProject);
+            });
         }
 
         if (CurrentLevel == Level.Sections)
@@ -272,18 +272,13 @@ public sealed class SelectionFlow
             }
 
             // Разделы проходим по одному в алфавитном порядке; один раздел — просто открывается.
-            ClearQueue();
-            foreach (var section in _selectedSections.OrderBy(static s => s, StringComparer.OrdinalIgnoreCase))
-            {
-                _sectionQueue.Enqueue(section);
-            }
-
-            _queueTotal = _sectionQueue.Count;
+            _sections = _selectedSections.Order(StringComparer.OrdinalIgnoreCase).ToArray();
+            _sectionIndex = -1;
             return AdvanceToNextSection();
         }
 
         // Раздел без выбранных файлов в очереди пропускается; файлы копятся в одном наборе на все разделы.
-        if (_sectionQueue.Count > 0)
+        if (HasNextSection)
         {
             return AdvanceToNextSection();
         }
@@ -298,16 +293,29 @@ public sealed class SelectionFlow
             new JobSubmission(_pendingCommands.ToArray(), _selectedFiles.ToArray()));
     }
 
+    private bool HasNextSection => _sectionIndex + 1 < _sections.Length;
+
     private void ClearQueue()
     {
-        _sectionQueue.Clear();
-        _queueTotal = 0;
+        _sections = [];
+        _sectionIndex = -1;
     }
 
     private ConfirmOutcome AdvanceToNextSection()
     {
-        CurrentPath = _sectionQueue.Dequeue();
-        return new ConfirmOutcome(ConfirmOutcomeKind.Advanced);
+        var previousPath = CurrentPath;
+        var previousIndex = _sectionIndex;
+        _sectionIndex++;
+        CurrentPath = _sections[_sectionIndex];
+        return new ConfirmOutcome(ConfirmOutcomeKind.Advanced, UndoNavigation: () =>
+        {
+            CurrentPath = previousPath;
+            _sectionIndex = previousIndex;
+            if (previousIndex < 0)
+            {
+                ClearQueue();
+            }
+        });
     }
 
     // ────────────────────────── Сброс ──────────────────────────

@@ -131,18 +131,19 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
             buttons.Add([InlineKeyboardButton.WithCallbackData(label, $"{CallbackPrefixes.OpenFolder}{CreateSelectionToken(dir)}")]);
         }
 
-        AddSelectionFooter(buttons);
+        AddSelectionFooter(buttons, path);
 
         return new InlineKeyboardMarkup(buttons);
     }
 
     /// <summary>«Выбрать все» и «Подтвердить/Отмена» — общий низ экранов разделов и файлов.</summary>
-    private static void AddSelectionFooter(List<List<InlineKeyboardButton>> buttons, string confirmText = ButtonTexts.Confirm)
+    private static void AddSelectionFooter(
+        List<List<InlineKeyboardButton>> buttons, string path, string confirmText = ButtonTexts.Confirm)
     {
         buttons.Add([InlineKeyboardButton.WithCallbackData("Выбрать все", CallbackPrefixes.SelectAll)]);
         buttons.Add(
         [
-            InlineKeyboardButton.WithCallbackData(confirmText, CallbackPrefixes.ConfirmFileSelection),
+            InlineKeyboardButton.WithCallbackData(confirmText, CallbackPrefixes.ConfirmFileSelection + CreateSelectionToken(path)),
             InlineKeyboardButton.WithCallbackData(ButtonTexts.Cancel, CallbackPrefixes.CancelFileSelection)
         ]);
     }
@@ -179,13 +180,13 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
             }
         }
 
-        AddSelectionFooter(buttons, session.Selection.ConfirmButtonText);
+        AddSelectionFooter(buttons, session.Selection.CurrentPath, session.Selection.ConfirmButtonText);
 
         return new InlineKeyboardMarkup(buttons);
     }
 
     /// <summary>SHA256 от нормализованного пути; не зависит от содержимого ФС.</summary>
-    private static string CreateSelectionToken(string path)
+    internal static string CreateSelectionToken(string path)
     {
         var normalized = FileSystemOptions.NormalizePath(path).ToUpperInvariant();
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(normalized));

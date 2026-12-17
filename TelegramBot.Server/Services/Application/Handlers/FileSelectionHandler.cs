@@ -6,7 +6,6 @@ using TelegramBot.Server.Services.Infrastructure.Telegram;
 namespace TelegramBot.Server.Services.Application.Handlers;
 
 public sealed class FileSelectionHandler(
-    KeyboardBuilder keyboardBuilder,
     TelegramOutputService outputService,
     SlashCommandService slashCommandService,
     FileSystemBrowser fileBrowser,
@@ -26,7 +25,7 @@ public sealed class FileSelectionHandler(
         return context.ParsedCallback.Prefix switch
         {
             CallbackPrefixes.File => HandleFileToggleAsync(context, cancellationToken),
-            CallbackPrefixes.SelectAll =>HandleSelectAllAsync(context, cancellationToken),
+            CallbackPrefixes.SelectAll => HandleSelectAllAsync(context, cancellationToken),
             CallbackPrefixes.OpenFolder => HandleOpenFolderAsync(context, cancellationToken),
             CallbackPrefixes.ConfirmFileSelection => HandleConfirmAsync(context, cancellationToken),
             CallbackPrefixes.CancelFileSelection => HandleCancelAsync(context, cancellationToken),
@@ -36,7 +35,18 @@ public sealed class FileSelectionHandler(
 
     private async Task HandleConfirmAsync(CallbackContext context, CancellationToken cancellationToken)
     {
-        await outputService.AnswerCallbackAsync(context, "");
+        var session = context.Session;
+        var token = context.ParsedCallback.Argument;
+        if (session.FileSelectionMessageId != context.MessageId ||
+            (token.Length > 0 && token != FileSystemBrowser.CreateSelectionToken(session.Selection.CurrentPath)))
+        {
+            Logger.LogInformation("Повторное подтверждение пропущено: user={UserId} msg={MessageId}",
+                context.UserId, context.MessageId);
+            await outputService.AnswerCallbackAsync(context, "Экран уже изменился. Используйте текущие кнопки.");
+            return;
+        }
+
+        await outputService.AnswerCallbackAsync(context, "Обрабатываю выбор…");
         await slashCommandService.ConfirmFileSelectionAsync(
             context.UserId, context.Username, context.Session, cancellationToken);
     }
@@ -83,7 +93,7 @@ public sealed class FileSelectionHandler(
             }
         }
 
-        await ReRenderSelectionAsync(context, "");
+        await ReRenderSelectionAsync(context, cancellationToken, "");
 
     }
 
@@ -111,7 +121,7 @@ public sealed class FileSelectionHandler(
             }
         }
 
-        await ReRenderSelectionAsync(context, sectionsLevel ? "Все разделы выбраны" : "Все файлы выбраны");
+        await ReRenderSelectionAsync(context, cancellationToken, sectionsLevel ? "Все разделы выбраны" : "Все файлы выбраны");
     }
 
     private async Task HandleFileToggleAsync(CallbackContext context, CancellationToken cancellationToken)
@@ -137,7 +147,7 @@ public sealed class FileSelectionHandler(
         // Одиночный выбор на уровне проектов и тоггл на уровнях разделов/файлов — внутри перехода.
         _ = flow.ToggleFile(filePath);
 
-        await ReRenderSelectionAsync(context, "", fileCandidates);
+        await ReRenderSelectionAsync(context, cancellationToken, "", fileCandidates);
     }
 
     /// <summary>
@@ -145,12 +155,10 @@ public sealed class FileSelectionHandler(
     /// сообщение и подтверждает callback. Общая механика toggle/select-all/open-folder.
     /// </summary>
     private async Task ReRenderSelectionAsync(
-        CallbackContext context, string ackText, IReadOnlyList<FileSystemBrowser.FileCandidate>? fileCandidates = null)
+        CallbackContext context, CancellationToken cancellationToken, string ackText, IReadOnlyList<FileSystemBrowser.FileCandidate>? fileCandidates = null)
     {
-        var keyboard = fileCandidates is null
-            ? keyboardBuilder.GetSelectionKeyboard(context.Session)
-            : FileSystemBrowser.BuildFilesKeyboard(context.Session, fileCandidates);
-        await outputService.EditMessageReplyMarkupAsync(context.UserId, context.MessageId, keyboard);
-        await outputService.AnswerCallbackAsync(context, ackText);
+        var updated = await slashCommandService.RenderSelectionAsync(
+            context.UserId, context.Session, cancellationToken, candidates: fileCandidates);
+        await outputService.AnswerCallbackAsync(context, updated ? ackText : "");
     }
 }

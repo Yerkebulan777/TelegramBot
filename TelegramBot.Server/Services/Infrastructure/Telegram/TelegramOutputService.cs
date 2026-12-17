@@ -286,23 +286,44 @@ public class TelegramOutputService(
     {
         try
         {
-            await botClient.AnswerCallbackQuery(callbackQueryId: callbackId, text: messageText);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            await botClient.AnswerCallbackQuery(
+                callbackQueryId: callbackId, text: messageText, cancellationToken: timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            logger.LogWarning("Telegram не подтвердил нажатие за 3 с: callback={CallbackId}", callbackId);
+        }
+        catch (HttpRequestException ex)
+        {
+            logger.LogWarning("Ошибка сети при ответе на нажатие: callback={CallbackId} error={Error}",
+                callbackId, ex.HttpRequestError);
         }
         catch (ApiRequestException ex)
         {
-            logger.LogWarning(ex, "Answer callback fail: {CallbackId}", callbackId);
+            logger.LogWarning("Telegram отклонил ответ на нажатие: callback={CallbackId} code={Code} reason={Reason}",
+                callbackId, ex.ErrorCode, ex.Message);
+        }
+        catch (RequestException ex)
+        {
+            logger.LogWarning("Ответ на нажатие не доставлен: callback={CallbackId} ошибка={Error}",
+                callbackId, ex.InnerException?.GetType().Name ?? ex.GetType().Name);
         }
     }
 
-    public async Task EditMessageReplyMarkupAsync(long userId, int messageId, InlineKeyboardMarkup keyboard)
+    public async Task<bool> EditMessageReplyMarkupAsync(
+        long userId, int messageId, InlineKeyboardMarkup keyboard, CancellationToken cancellationToken = default)
     {
         try
         {
-            _=await botClient.EditMessageReplyMarkup(chatId: userId, messageId: messageId, replyMarkup: keyboard);
+            _ = await botClient.EditMessageReplyMarkup(
+                chatId: userId, messageId: messageId, replyMarkup: keyboard, cancellationToken: cancellationToken);
+            return true;
         }
         catch (ApiRequestException ex) when (IsMessageNotModified(ex))
         {
             logger.LogDebug("Reply markup unchanged: {UserId} msg={MessageId}", userId, messageId);
+            return true;
         }
         catch (ApiRequestException ex) when (IsReplyMarkupTooLong(ex))
         {
@@ -315,6 +336,8 @@ public class TelegramOutputService(
         {
             logger.LogWarning(ex, "Edit reply markup fail: {UserId} msg={MessageId}", userId, messageId);
         }
+
+        return false;
     }
 
     public async Task EditMessageTextWithKeyboardAsync(long userId, int messageId, string message, InlineKeyboardMarkup keyboard)

@@ -5,7 +5,7 @@ using TelegramBot.Server.Services.Infrastructure.Telegram;
 namespace TelegramBot.Server.Services.Application.Handlers;
 
 public sealed class CommandSelectionHandler(
-    KeyboardBuilder keyboardBuilder,
+    SlashCommandService slashCommandService,
     TelegramOutputService outputService,
     ILogger<CommandSelectionHandler> logger) : CallbackHandlerBase(logger)
 {
@@ -39,8 +39,7 @@ public sealed class CommandSelectionHandler(
 
         session.FileSelectionMessageId = context.MessageId;
 
-        var keyboard = keyboardBuilder.GetSelectionKeyboard(session);
-        await outputService.EditMessageReplyMarkupAsync(context.UserId, context.MessageId, keyboard);
+        await slashCommandService.RenderSelectionAsync(context.UserId, session, cancellationToken);
     }
 
     private async Task HandleCancelCommandSelectionAsync(CallbackContext context, CancellationToken cancellationToken)

@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using System.Diagnostics;
 using System.Text;
 using Telegram.Bot.Exceptions;
 using Telegram.Bot.Types;
@@ -10,6 +11,7 @@ using TelegramBot.Data;
 using TelegramBot.Server.Helpers;
 using TelegramBot.Server.Models;
 using TelegramBot.Server.Services.Ai;
+using TelegramBot.Server.Services.Infrastructure.FileSystem;
 using TelegramBot.Server.Services.Infrastructure.Telegram;
 
 namespace TelegramBot.Server.Services.Application;
@@ -139,35 +141,38 @@ public sealed class SlashCommandService(
         if (!session.FileSelectionMessageId.HasValue)
         {
             logger.LogWarning("Job blocked: {Username} ({UserId}), reason=no_file_selection_msg", username, userId);
-            await RejectAndWarnAsync(userId, session, "Сообщение выбора файлов не найдено.", cancellationToken);
+            await SendWarningAndCleanupAsync(userId, session, "Сообщение выбора файлов не найдено.", cancellationToken);
             return;
         }
 
+        var level = flow.CurrentLevel;
         var outcome = flow.Confirm();
+        logger.LogInformation(
+            "Подтверждение: user={UserId} msg={MessageId} этап={Level} результат={Outcome} команд={CommandCount} разделов={SectionCount} файлов={FileCount}",
+            userId, session.FileSelectionMessageId, level, outcome.Kind, flow.PendingCommands.Count,
+            flow.SelectedSections.Count, flow.SelectedFiles.Count);
 
         switch (outcome.Kind)
         {
             case SelectionFlow.ConfirmOutcomeKind.BlockedNoProject:
-                logger.LogDebug("Project confirm blocked: {Username} ({UserId}), reason=no_project", username, userId);
                 await SendWarningAndCleanupAsync(userId, session, "⚠️ Сначала выберите проект.", cancellationToken);
                 return;
 
             case SelectionFlow.ConfirmOutcomeKind.BlockedNoSections:
-                logger.LogDebug("Section confirm blocked: {Username} ({UserId}), reason=no_sections", username, userId);
                 await SendWarningAndCleanupAsync(userId, session, "⚠️ Сначала выберите хотя бы один раздел.", cancellationToken);
                 return;
 
             case SelectionFlow.ConfirmOutcomeKind.Advanced:
-                logger.LogDebug("{Username} ({UserId}) confirm advanced to '{Path}'", username, userId, flow.CurrentPath);
-                await RenderSelectionAsync(userId, session);
-                await CleanupCurrentViewAsync(userId, session, cancellationToken);
+                if (await RenderSelectionAsync(userId, session, cancellationToken, outcome.UndoNavigation))
+                {
+                    await CleanupCurrentViewAsync(userId, session, cancellationToken);
+                }
                 return;
         }
 
         if (outcome.Kind == SelectionFlow.ConfirmOutcomeKind.BlockedNoFiles)
         {
-            logger.LogDebug("Job blocked: {Username} ({UserId}), reason=no_files", username, userId);
-            await RejectAndWarnAsync(userId, session, "⚠️ Сначала выберите хотя бы один файл.", cancellationToken);
+            await SendWarningAndCleanupAsync(userId, session, "⚠️ Сначала выберите хотя бы один файл.", cancellationToken);
             return;
         }
 
@@ -180,9 +185,11 @@ public sealed class SlashCommandService(
             username, userId, submission.Commands.Count, selectedFiles.Count);
 
         var commandNames = submission.Commands.Select(GetCommandDisplayName).ToArray();
-        var projectName = GetProjectName(selectedFiles.First(), _fileSystemOptions.ProjectDirectoryName);
-        var sectionNames = selectedFiles
-            .Select(file => GetSectionFolderName(file, _fileSystemOptions.ProjectDirectoryName))
+        var locations = selectedFiles
+            .Select(file => GetModelLocation(file, _fileSystemOptions.ProjectDirectoryName))
+            .ToArray();
+        var projectName = locations[0].Project;
+        var sectionNames = locations.Select(location => location.Section)
             .OfType<string>()
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -197,7 +204,7 @@ public sealed class SlashCommandService(
             if (queued is null)
             {
                 logger.LogWarning("Job blocked: {Username} ({UserId}), reason=no_files_found", username, userId);
-                await RejectAndWarnAsync(userId, session, $"⚠️ Выбранные файлы проекта «{projectName}» не найдены на диске.", cancellationToken);
+                await SendWarningAndCleanupAsync(userId, session, $"⚠️ Выбранные файлы проекта «{projectName}» не найдены на диске.", cancellationToken);
                 return;
             }
 
@@ -207,7 +214,7 @@ public sealed class SlashCommandService(
                 logger.LogWarning(
                     "Job blocked: {Username} ({UserId}), reason=daily_limit, queued={Queued}, requested={Requested}, limit={Limit}",
                     username, userId, created.DailyLimitQueuedToday, queued.RequestedFileCount, _rateLimitOptions.MaxFilesPerUserPerDay);
-                await RejectAndWarnAsync(
+                await SendWarningAndCleanupAsync(
                     userId, session, FormatDailyLimitMessage(created.DailyLimitQueuedToday), cancellationToken);
                 return;
             }
@@ -245,11 +252,53 @@ public sealed class SlashCommandService(
         }
     }
 
-    /// <summary>Перерисовывает selection-клавиатуру из текущего состояния сессии.</summary>
-    private async Task RenderSelectionAsync(long userId, UserSession session)
+    internal async Task<bool> RenderSelectionAsync(
+        long userId, UserSession session, CancellationToken cancellationToken,
+        Action? undoNavigation = null, IReadOnlyList<FileSystemBrowser.FileCandidate>? candidates = null)
     {
-        var keyboard = keyboardBuilder.GetSelectionKeyboard(session);
-        await outputService.EditMessageReplyMarkupAsync(userId, session.FileSelectionMessageId!.Value, keyboard);
+        var updated = false;
+        var timer = Stopwatch.StartNew();
+        long? buildMs = null;
+        try
+        {
+            var keyboard = candidates is null
+                ? keyboardBuilder.GetSelectionKeyboard(session)
+                : FileSystemBrowser.BuildFilesKeyboard(session, candidates);
+            buildMs = timer.ElapsedMilliseconds;
+            using var editTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            editTimeout.CancelAfter(TimeSpan.FromSeconds(10));
+            updated = await outputService.EditMessageReplyMarkupAsync(
+                userId, session.FileSelectionMessageId!.Value, keyboard, editTimeout.Token);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning("Сбой выбора: user={UserId} этап={Stage} ошибка={Error} время={ElapsedMs} мс",
+                userId, buildMs is null ? "список файлов" : "Telegram", ex.GetType().Name, timer.ElapsedMilliseconds);
+        }
+        finally
+        {
+            if (undoNavigation is not null && buildMs.HasValue)
+            {
+                logger.LogInformation("Экран выбора: user={UserId} обновлён={Updated} список={BuildMs} мс Telegram={EditMs} мс",
+                    userId, updated, buildMs.Value, timer.ElapsedMilliseconds - buildMs.Value);
+            }
+
+            if (!updated)
+            {
+                undoNavigation?.Invoke();
+            }
+        }
+
+        if (!updated)
+        {
+            await SendSafeResponseAsync(
+                userId, undoNavigation is null
+                    ? "⚠️ Не удалось обновить список. Откройте меню команды заново."
+                    : "⚠️ Не удалось открыть следующий список. Повторите подтверждение.",
+                session, cancellationToken);
+        }
+
+        return updated;
     }
 
     private async Task TypingLoopAsync(long userId, CancellationToken cancellationToken)
@@ -598,15 +647,6 @@ public sealed class SlashCommandService(
         }
     }
 
-    /// <summary>
-    /// Сбрасывает pending-команды (поскольку дальнейшее выполнение не предполагается) и отправляет warning.
-    /// </summary>
-    private async Task RejectAndWarnAsync(long userId, UserSession session, string message, CancellationToken cancellationToken)
-    {
-        session.Selection.ClearCommands();
-        await SendWarningAndCleanupAsync(userId, session, message, cancellationToken);
-    }
-
     private async Task SendWarningAndCleanupAsync(long userId, UserSession session, string message, CancellationToken cancellationToken)
     {
         var warning = await messageTrackingService.TrackAsync(
@@ -646,38 +686,21 @@ public sealed class SlashCommandService(
         return text.ToLowerInvariant();
     }
 
-    private static string GetProjectName(string filePath, string projectDirectoryName)
+    private static (string Project, string? Section) GetModelLocation(string filePath, string projectDirectoryName)
     {
-        var dir = Path.GetDirectoryName(filePath);
-        while (!string.IsNullOrEmpty(dir))
+        string? child = null;
+        for (var dir = Path.GetDirectoryName(filePath); !string.IsNullOrEmpty(dir); dir = Path.GetDirectoryName(dir))
         {
             if (string.Equals(Path.GetFileName(dir), projectDirectoryName, StringComparison.OrdinalIgnoreCase))
             {
-                var parent = Path.GetDirectoryName(dir);
-                return parent != null ? GetSafePathName(parent) : GetSafePathName(dir);
+                var project = Path.GetDirectoryName(dir) ?? dir;
+                return (GetSafePathName(project), child is null ? null : GetSafePathName(child));
             }
 
-            dir = Path.GetDirectoryName(dir);
+            child = dir;
         }
 
-        return GetSafePathName(filePath);
-    }
-
-    private static string? GetSectionFolderName(string filePath, string projectDirectoryName)
-    {
-        var dir = Path.GetDirectoryName(filePath);
-        while (!string.IsNullOrEmpty(dir))
-        {
-            var parent = Path.GetDirectoryName(dir);
-            if (parent != null && string.Equals(Path.GetFileName(parent), projectDirectoryName, StringComparison.OrdinalIgnoreCase))
-            {
-                return GetSafePathName(dir);
-            }
-
-            dir = parent;
-        }
-
-        return null;
+        return (GetSafePathName(filePath), null);
     }
 
     private static string GetSafePathName(string path)
