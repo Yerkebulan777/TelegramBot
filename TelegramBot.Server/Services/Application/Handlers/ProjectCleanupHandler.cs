@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using System.Collections.Concurrent;
 using System.Text;
 using Telegram.Bot.Types.ReplyMarkups;
 using TelegramBot.Core.Config;
@@ -16,10 +17,14 @@ public sealed class ProjectCleanupHandler(
     RootPathProvider rootPathProvider,
     MessageTrackingService messageTrackingService,
     IOptions<FileSystemOptions> fileSystemOptions,
+    IHostApplicationLifetime lifetime,
     ILogger<ProjectCleanupHandler> logger) : CallbackHandlerBase(logger)
 {
     private static readonly InlineKeyboardButton[] _cancelRow =
         [InlineKeyboardButton.WithCallbackData(ButtonTexts.Cancel, CallbackPrefixes.CancelCommandSelection)];
+
+    /// <summary>Проекты, по которым обход или удаление уже идёт в фоне: второй запуск того же проекта не нужен.</summary>
+    private readonly ConcurrentDictionary<string, byte> _running = new(StringComparer.OrdinalIgnoreCase);
 
     public override HashSet<string> SupportedPrefixes { get; } =
     [
@@ -59,12 +64,33 @@ public sealed class ProjectCleanupHandler(
         var projectDirectory = Path.Combine(project, fileSystemOptions.Value.ProjectDirectoryName);
         var projectName = Path.GetFileName(project);
 
-        // Ответить до долгого обхода и убрать кнопки, чтобы не нажали повторно.
-        await outputService.AnswerCallbackAsync(context, "");
-        await ShowAsync(context, $"⏳ {projectName}: обхожу папки…", InlineKeyboardMarkup.Empty());
+        if (!_running.TryAdd(projectDirectory, 0))
+        {
+            await outputService.AnswerCallbackAsync(context, $"⏳ {projectName}: очистка уже выполняется.");
+            return;
+        }
 
-        // shortcut: обход идёт под блокировкой пользователя; 9 новых сообщений админа за это время займут
-        // все 10 мест обработки, и бот замрёт для всех. Если случится — вынести обход и удаление в фон.
+        try
+        {
+            // Ответить до долгого обхода и убрать кнопки, чтобы не нажали повторно.
+            await outputService.AnswerCallbackAsync(context, "");
+            await ShowAsync(context, $"⏳ {projectName}: обхожу папки…", InlineKeyboardMarkup.Empty());
+        }
+        catch
+        {
+            _ = _running.TryRemove(projectDirectory, out _);
+            throw;
+        }
+
+        // Обход и удаление идут в фоне: пока они длятся, место обработки и блокировка пользователя свободны.
+        // Токен update тут не годится (он живёт до конца обработки), поэтому останавливаем по выключению сервера.
+        _ = RunInBackgroundAsync(context, projectDirectory, projectName, token, parts, lifetime.ApplicationStopping);
+    }
+
+    private async Task RunInBackgroundAsync(
+        CallbackContext context, string projectDirectory, string projectName, string token, string[] parts,
+        CancellationToken cancellationToken)
+    {
         try
         {
             var plan = await Task.Run(
@@ -89,10 +115,29 @@ public sealed class ProjectCleanupHandler(
                     new InlineKeyboardMarkup([[again], _cancelRow]));
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            Logger.LogWarning("Cleanup cancelled by shutdown: user={UserId}, project={Project}", context.UserId, projectName);
+        }
+        catch (Exception ex)
+        {
+            // Фон никто не ждёт: ошибку нужно и записать, и показать админу.
+            var inaccessible = ex is IOException or UnauthorizedAccessException;
             Logger.LogWarning(ex, "Cleanup fail: user={UserId}, project={Project}", context.UserId, projectDirectory);
-            await ShowAsync(context, $"⚠️ {projectName}: папка проекта недоступна.", new InlineKeyboardMarkup([_cancelRow]));
+            try
+            {
+                await ShowAsync(context,
+                    inaccessible ? $"⚠️ {projectName}: папка проекта недоступна." : $"⚠️ {projectName}: очистка не удалась, подробности в логе Server.",
+                    new InlineKeyboardMarkup([_cancelRow]));
+            }
+            catch (Exception showEx)
+            {
+                Logger.LogWarning(showEx, "Cleanup fail notice not delivered: user={UserId}", context.UserId);
+            }
+        }
+        finally
+        {
+            _ = _running.TryRemove(projectDirectory, out _);
         }
     }
 
