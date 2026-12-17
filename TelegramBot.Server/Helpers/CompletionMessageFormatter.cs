@@ -70,7 +70,7 @@ public static class CompletionMessageFormatter
         var folders = session.Commands
             .Where(command => string.Equals(command.Status, Statuses.Done, StringComparison.Ordinal)
                 && !string.IsNullOrWhiteSpace(command.ExportFolder))
-            .Select(command => command.ExportFolder!.Trim())
+            .Select(ExportFolderForDisplay)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Select(folder => $"📁 <code>{Encode(folder)}</code>")
             .ToList();
@@ -80,6 +80,20 @@ public static class CompletionMessageFormatter
         }
 
         AppendCappedLines(summary, fileNames.Count == 0 ? ["—"] : fileNames.ConvertAll(Encode));
+    }
+
+    /// <summary>
+    /// DWG экспортируется в подпапку с именем Revit-файла (<c>02_DWG\...\{RevitFileName}</c>); показываем её родителя,
+    /// чтобы N файлов дали одну строку, а не N путей.
+    /// </summary>
+    private static string ExportFolderForDisplay(SessionCommandInfo command)
+    {
+        var folder = command.ExportFolder!.Trim().TrimEnd('\\', '/');
+        var parent = Path.GetDirectoryName(folder);
+        return !string.IsNullOrEmpty(parent)
+            && string.Equals(Path.GetFileName(folder), Path.GetFileNameWithoutExtension(command.FilePath), StringComparison.OrdinalIgnoreCase)
+            ? parent
+            : folder;
     }
 
     private static string Encode(string text) => WebUtility.HtmlEncode(text);
