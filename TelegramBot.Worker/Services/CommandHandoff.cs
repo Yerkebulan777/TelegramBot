@@ -13,6 +13,12 @@ public sealed class CommandHandoff(
 {
     internal Attempt ForCommand(PendingCommand command) => new(command, preparer, files, analyzer, directoryCleaner);
 
+    internal readonly record struct PreparationOutcome(
+        ProcessStartInfo? StartInfo,
+        string? ErrorMessage,
+        bool IsUpToDate = false,
+        string? ExportFolder = null);
+
     internal readonly struct Attempt(
         PendingCommand command,
         CommandPreparer preparer,
@@ -22,12 +28,17 @@ public sealed class CommandHandoff(
     {
         private readonly bool _usesMergeDwg = command.CommandText == CommandCodes.MergeDwg;
 
-        internal async Task<(ProcessStartInfo? StartInfo, string? ErrorMessage)> PrepareAsync(CancellationToken ct)
+        internal async Task<PreparationOutcome> PrepareAsync(CancellationToken ct)
         {
             var preparation = await preparer.PrepareAsync(command, _usesMergeDwg, ct);
+            if (preparation.IsUpToDate)
+            {
+                return new PreparationOutcome(null, null, IsUpToDate: true, ExportFolder: preparation.ExportFolder);
+            }
+
             if (!preparation.IsReady)
             {
-                return (null, preparation.ErrorMessage);
+                return new PreparationOutcome(null, preparation.ErrorMessage);
             }
 
             if (!_usesMergeDwg && !files.Create(command))
@@ -38,7 +49,9 @@ public sealed class CommandHandoff(
                     "AddIn cannot proceed without the task file. Check FileSystem:TaskDirectory permissions, disk space, and antivirus.");
             }
 
-            return (preparer.CreateProcessStartInfo(command, preparation.GetConfiguration(), _usesMergeDwg), null);
+            return new PreparationOutcome(
+                preparer.CreateProcessStartInfo(command, preparation.GetConfiguration(), _usesMergeDwg),
+                null);
         }
 
         internal async Task<ResultAnalyzer.CommandResult?> ReadResultAsync(Process? process, Stopwatch sw, CancellationToken ct)

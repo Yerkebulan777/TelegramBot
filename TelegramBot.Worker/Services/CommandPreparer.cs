@@ -60,6 +60,16 @@ public sealed class CommandPreparer(
             return Task.FromResult(mergeResult);
         }
 
+        if (CommandTraits.RequiresRevit(cmd.CommandText)
+            && ExportOutputFreshness.TryGetFreshOutput(
+                cmd.CommandText, cmd.FilePath!, GetRootPath(cmd), out var outputPath, out var exportFolder))
+        {
+            logger.LogInformation(
+                "Output already up-to-date, skipping Revit launch: id={Id}, corr={CorrelationId}, cmd={Cmd}, path={Path}",
+                cmd.CommandId, cmd.CorrelationId, cmd.CommandText, outputPath);
+            return Task.FromResult(CommandPreparationResult.UpToDate(exportFolder));
+        }
+
         var (resolvedPath, resolutionError) = CommandTraits.RequiresRevit(cmd.CommandText)
             ? ResolveRevitPath(cmd, cmd.CommandText, ct)
             : (commandCfg.ExecutablePath, null);

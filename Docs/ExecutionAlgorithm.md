@@ -47,7 +47,8 @@ Priority (меньше = раньше): PDF/DWG (1) → NWC (2) → IFC/RESAVE (
 
 ## 3. Подготовка и запуск
 
-`CommandPreparer`: конфиг, валидация FilePath по снимку RootPath, resolve Revit/AutoCAD.  
+`CommandPreparer`: конфиг, валидация FilePath по снимку RootPath, проверка актуальности экспорта для Revit-команд (`PDF`, `DWG`, `NWC`, `DATA`, `IFC`, `VRPACK`), resolve Revit/AutoCAD.  
+`ExportOutputFreshness` (адаптировано из `RevitBIMFusion`): непустые выходные файлы (для `DATA` — `.md` и `.txt`, для `DWG` — набор `*.dwg` по манифесту `.rbf-dwg-export-complete`) новее исходного `.rvt` и моложе 30 дней; если экспорт актуален, Worker завершает команду со статусом `Done` и `ExportFolder`, не создавая `TaskFile` и не запуская Revit (`RESAVE` и `MERGEDWG` выполняются всегда).  
 `CommandHandoff` готовит запрос и читает ответ плагина. Revit получает путь к проверенному по XSD TaskFile через `REVITBIMFUSION_TASK_FILE` и запускается с `/language RUS`. `MERGEDWG` использует `.scr` и status JSON с FileShare и retry чтения. Старт Revit и AutoCAD — через `ProcessLaunchGate` (`CommandTraits.GetLaunchGate`; ≥ 15 с между глобальными `Process.Start()` одного продукта, состояние — `ProcessLaunchState`). Прочие команды — сразу. Статус уже `processing` во время ожидания gate.
 
 ## 4. Результат

@@ -87,14 +87,21 @@ public sealed class ProcessRunner(
                     return;
                 }
 
-                var (startInfo, preparationError) = await handoff.PrepareAsync(timeoutToken);
-                if (startInfo is null)
+                var preparation = await handoff.PrepareAsync(timeoutToken);
+                if (preparation.IsUpToDate)
                 {
-                    outcomeWritten = await commandOutcome.CompleteCommandAsync(cmd, Statuses.Failed, preparationError);
+                    outcomeWritten = await commandOutcome.CompleteCommandAsync(
+                        cmd, Statuses.Done, exportFolder: preparation.ExportFolder);
                     return;
                 }
 
-                var started = await StartProcessAsync(cmd, startInfo, timeoutToken);
+                if (preparation.StartInfo is null)
+                {
+                    outcomeWritten = await commandOutcome.CompleteCommandAsync(cmd, Statuses.Failed, preparation.ErrorMessage);
+                    return;
+                }
+
+                var started = await StartProcessAsync(cmd, preparation.StartInfo, timeoutToken);
                 if (started is null)
                 {
                     return;
