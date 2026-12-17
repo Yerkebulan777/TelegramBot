@@ -75,6 +75,7 @@ public sealed class SessionsListRenderer(
                 var failedInGroup = group.Count(c => c.Status == Statuses.Failed);
                 var warnedInGroup = group.Count(c => c.Status == Statuses.Done && !string.IsNullOrWhiteSpace(c.ErrorMessage));
                 var processingInGroup = group.Count(c => c.Status == Statuses.Processing);
+                var upToDateInGroup = group.Count(c => c.Status == Statuses.Done && c.IsUpToDate);
                 var filesLabel = totalInGroup == 1 ? "файл" : "файлов";
 
                 var groupStatusIcon = "⏳";
@@ -95,7 +96,14 @@ public sealed class SessionsListRenderer(
                     groupStatusIcon = "🔄";
                 }
 
-                return $"📦 {group.Key} ({doneInGroup}/{totalInGroup}) {groupStatusIcon} · {totalInGroup} {filesLabel}";
+                var upToDateSuffix = upToDateInGroup switch
+                {
+                    0 => "",
+                    _ when upToDateInGroup == totalInGroup => totalInGroup == 1 ? " · уже актуален" : " · уже актуальны",
+                    _ => $" · уже актуальны: {upToDateInGroup}"
+                };
+
+                return $"📦 {group.Key} ({doneInGroup}/{totalInGroup}) {groupStatusIcon} · {totalInGroup} {filesLabel}{upToDateSuffix}";
             });
 
         var commandsText = string.Join("\n", commandLines);

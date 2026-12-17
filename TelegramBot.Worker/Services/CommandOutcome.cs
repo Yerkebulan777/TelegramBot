@@ -128,10 +128,10 @@ public sealed class CommandOutcome(
     }
 
     internal async Task<bool> CompleteCommandAsync(
-        PendingCommand command, string status, string? errorMessage = null, string? exportFolder = null)
+        PendingCommand command, string status, string? errorMessage = null, string? exportFolder = null, bool isUpToDate = false)
     {
         var (written, notified) = await commandDataService.CompleteCommandAndNotifyAsync(
-            command, status, errorMessage: errorMessage, exportFolder: exportFolder);
+            command, status, errorMessage: errorMessage, exportFolder: exportFolder, isUpToDate: isUpToDate);
         if (written)
         {
             logger.LogDebug(

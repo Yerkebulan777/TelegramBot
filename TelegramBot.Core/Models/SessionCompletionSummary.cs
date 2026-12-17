@@ -23,6 +23,11 @@ public sealed class SessionCompletionSummary
     public IEnumerable<SessionCommandInfo> Warned =>
         Commands.Where(command => string.Equals(command.Status, Statuses.Done, StringComparison.Ordinal)
             && !string.IsNullOrWhiteSpace(command.ErrorMessage));
+
+    /// <summary>Done-строки, завершённые без запуска Revit: выходные файлы уже были актуальны.</summary>
+    public IEnumerable<SessionCommandInfo> UpToDate =>
+        Commands.Where(command => string.Equals(command.Status, Statuses.Done, StringComparison.Ordinal)
+            && command.IsUpToDate);
 }
 
 /// <summary>Строка команды сессии: код, путь файла, статус и сообщение исполнителя.</summary>
@@ -36,4 +41,7 @@ public sealed class SessionCommandInfo
 
     /// <summary>Абсолютная папка экспорта, вычисленная Worker из <c>outputFiles</c>; null — экспорта нет.</summary>
     public string? ExportFolder { get; set; }
+
+    /// <summary>Команда завершена без запуска Revit: актуальные файлы экспорта уже существовали.</summary>
+    public bool IsUpToDate { get; set; }
 }

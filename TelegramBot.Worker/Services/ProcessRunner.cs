@@ -91,7 +91,7 @@ public sealed class ProcessRunner(
                 if (preparation.IsUpToDate)
                 {
                     outcomeWritten = await commandOutcome.CompleteCommandAsync(
-                        cmd, Statuses.Done, exportFolder: preparation.ExportFolder);
+                        cmd, Statuses.Done, exportFolder: preparation.ExportFolder, isUpToDate: true);
                     return;
                 }
 

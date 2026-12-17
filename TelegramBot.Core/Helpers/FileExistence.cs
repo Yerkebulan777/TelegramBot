@@ -3,13 +3,13 @@ using System.Threading.Channels;
 namespace TelegramBot.Core.Helpers;
 
 /// <summary>
-/// Ограничивает ожидание и число одновременных вызовов <see cref="File.Exists"/> по SMB.
+/// Ограничивает ожидание и число одновременных SMB-операций (<see cref="File.Exists"/>, проверка свежести экспорта).
 /// </summary>
 public static class FileExistence
 {
     private const int MaxConcurrentChecks = 8;
     private const int QueueCapacity = 80;
-    private static readonly ChannelWriter<(string Path, TaskCompletionSource<bool> Completion)> _checks = StartChecks();
+    private static readonly ChannelWriter<Action> _checks = StartChecks();
 
     public static async Task<List<string>> ExistingPathsAsync(
         IEnumerable<string> paths, TimeSpan perPathTimeout, CancellationToken cancellationToken)
@@ -33,35 +33,98 @@ public static class FileExistence
         return existing;
     }
 
-    public static async Task<bool> ExistsWithinAsync(
-        string path, TimeSpan timeout, CancellationToken cancellationToken)
+    /// <summary>Проверяет наличие файлов и за один SMB-вызов читает их <c>LastWriteTimeUtc</c>.</summary>
+    public static async Task<List<(string Path, DateTime LastWriteTimeUtc)>> ExistingPathsWithWriteTimesUtcAsync(
+        IEnumerable<string> paths, TimeSpan perPathTimeout, CancellationToken cancellationToken)
+    {
+        var pathList = paths.ToArray();
+        var writeTimes = new DateTime?[pathList.Length];
+        await Parallel.ForEachAsync(
+            Enumerable.Range(0, pathList.Length),
+            new ParallelOptions { MaxDegreeOfParallelism = MaxConcurrentChecks, CancellationToken = cancellationToken },
+            async (index, ct) => writeTimes[index] = await RunWithinAsync(
+                () => TryGetExistingWriteTimeUtc(pathList[index]),
+                perPathTimeout,
+                fallbackOnTimeout: null,
+                ct));
+
+        var existing = new List<(string Path, DateTime LastWriteTimeUtc)>();
+        for (var i = 0; i < pathList.Length; i++)
+        {
+            if (writeTimes[i] is { } writeTimeUtc)
+            {
+                existing.Add((pathList[i], writeTimeUtc));
+            }
+        }
+
+        return existing;
+    }
+
+    public static Task<bool> ExistsWithinAsync(
+        string path, TimeSpan timeout, CancellationToken cancellationToken) =>
+        RunWithinAsync(() => File.Exists(path), timeout, fallbackOnTimeout: false, cancellationToken);
+
+    /// <summary>Выполняет синхронную SMB-операцию в общем ограниченном пуле воркеров.</summary>
+    public static async Task<T> RunWithinAsync<T>(
+        Func<T> operation, TimeSpan timeout, T fallbackOnTimeout, CancellationToken cancellationToken)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(timeout);
         var token = timeoutCts.Token;
-        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var registration = token.Register(() => completion.TrySetCanceled(token));
+
+        void Execute()
+        {
+            if (completion.Task.IsCompleted)
+            {
+                return;
+            }
+
+            try
+            {
+                // Тайм-аут завершает ожидание, но следующий элемент берём только после возврата SMB-вызова.
+                _ = completion.TrySetResult(operation());
+            }
+            catch (Exception ex)
+            {
+                _ = completion.TrySetException(ex);
+            }
+        }
 
         try
         {
             token.ThrowIfCancellationRequested();
-            if (!_checks.TryWrite((path, completion)))
+            if (!_checks.TryWrite(Execute))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                return false;
+                return fallbackOnTimeout;
             }
 
             return await completion.Task;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return false;
+            return fallbackOnTimeout;
         }
     }
 
-    private static ChannelWriter<(string Path, TaskCompletionSource<bool> Completion)> StartChecks()
+    private static DateTime? TryGetExistingWriteTimeUtc(string path)
     {
-        var queue = Channel.CreateBounded<(string Path, TaskCompletionSource<bool> Completion)>(QueueCapacity);
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists ? info.LastWriteTimeUtc : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static ChannelWriter<Action> StartChecks()
+    {
+        var queue = Channel.CreateBounded<Action>(QueueCapacity);
         for (var i = 0; i < MaxConcurrentChecks; i++)
         {
             _ = RunChecksAsync(queue.Reader);
@@ -70,25 +133,11 @@ public static class FileExistence
         return queue.Writer;
     }
 
-    private static async Task RunChecksAsync(
-        ChannelReader<(string Path, TaskCompletionSource<bool> Completion)> reader)
+    private static async Task RunChecksAsync(ChannelReader<Action> reader)
     {
-        await foreach (var (path, completion) in reader.ReadAllAsync())
+        await foreach (var work in reader.ReadAllAsync())
         {
-            if (completion.Task.IsCompleted)
-            {
-                continue;
-            }
-
-            try
-            {
-                // Тайм-аут завершает ожидание, но следующий путь берём только после возврата File.Exists.
-                _ = completion.TrySetResult(File.Exists(path));
-            }
-            catch (Exception ex)
-            {
-                _ = completion.TrySetException(ex);
-            }
+            work();
         }
     }
 }

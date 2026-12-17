@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text;
 using TelegramBot.Core.Config;
 using TelegramBot.Core.Constants;
+using TelegramBot.Core.Helpers;
 using TelegramBot.Core.Models;
 using TelegramBot.BimLib.Services;
 namespace TelegramBot.Worker.Services;
@@ -60,7 +61,7 @@ public sealed class CommandPreparer(
             return Task.FromResult(mergeResult);
         }
 
-        if (CommandTraits.RequiresRevit(cmd.CommandText)
+        if (ExportPathResolver.TryGetExportFolderName(cmd.CommandText, out _)
             && ExportOutputFreshness.TryGetFreshOutput(
                 cmd.CommandText, cmd.FilePath!, GetRootPath(cmd), out var outputPath, out var exportFolder))
         {

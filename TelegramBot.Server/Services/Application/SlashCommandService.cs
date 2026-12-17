@@ -185,65 +185,86 @@ public sealed class SlashCommandService(
             username, userId, submission.Commands.Count, selectedFiles.Count);
 
         var commandNames = submission.Commands.Select(GetCommandDisplayName).ToArray();
-        var locations = selectedFiles
-            .Select(file => GetModelLocation(file, _fileSystemOptions.ProjectDirectoryName))
-            .ToArray();
-        var projectName = locations[0].Project;
-        var sectionNames = locations.Select(location => location.Section)
-            .OfType<string>()
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        var projectName = GetModelLocation(selectedFiles[0], _fileSystemOptions.ProjectDirectoryName).Project;
 
         using var typingCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var typingTask = TypingLoopAsync(userId, typingCts.Token);
 
         try
         {
-            var queued = await commandSubmissionService.SubmitSelectionAsync(
+            var submissionResult = await commandSubmissionService.SubmitSelectionAsync(
                 userId, username, submission, session.RootPath, projectName, cancellationToken);
-            if (queued is null)
+            switch (submissionResult)
             {
-                logger.LogWarning("Job blocked: {Username} ({UserId}), reason=no_files_found", username, userId);
-                await SendWarningAndCleanupAsync(userId, session, $"⚠️ Выбранные файлы проекта «{projectName}» не найдены на диске.", cancellationToken);
-                return;
+                case CommandSubmissionService.SelectionResult.NoFilesFound:
+                    logger.LogWarning("Job blocked: {Username} ({UserId}), reason=no_files_found", username, userId);
+                    await SendWarningAndCleanupAsync(userId, session, $"⚠️ Выбранные файлы проекта «{projectName}» не найдены на диске.", cancellationToken);
+                    return;
+
+                case CommandSubmissionService.SelectionResult.AllUpToDate allUpToDate:
+                    {
+                        logger.LogInformation(
+                            "Job skipped (all up-to-date): user={Username} ({UserId}), cmds={CommandCount}, upToDate={UpToDateCount}",
+                            username, userId, submission.Commands.Count, allUpToDate.UpToDateExports.Count);
+                        var upToDateSections = ExtractSectionNames(allUpToDate.UpToDateExports.Select(e => e.FilePath));
+                        var hasMissingFiles = allUpToDate.MissingFiles.Count > 0;
+                        var message = JobMessageFormatter.ClampForTelegram(
+                            JobMessageFormatter.BuildAllUpToDateMessage(
+                                commandNames, projectName, upToDateSections, allUpToDate.UpToDateExports, hasMissingFiles)
+                            + JobMessageFormatter.BuildMissingFilesMessage(allUpToDate.MissingFiles));
+                        await CancelSelectionAsync(userId, session, cancellationToken, message);
+                        return;
+                    }
+
+                case CommandSubmissionService.SelectionResult.Submitted submitted:
+                    {
+                        var created = submitted.Session;
+                        if (created.Status == SessionCreateStatus.DailyLimitExceeded)
+                        {
+                            logger.LogWarning(
+                                "Job blocked: {Username} ({UserId}), reason=daily_limit, queued={Queued}, requested={Requested}, limit={Limit}",
+                                username, userId, created.DailyLimitQueuedToday, submitted.RequestedFileCount, _rateLimitOptions.MaxFilesPerUserPerDay);
+                            await SendWarningAndCleanupAsync(
+                                userId, session, FormatDailyLimitMessage(created.DailyLimitQueuedToday), cancellationToken);
+                            return;
+                        }
+
+                        if (created.Status != SessionCreateStatus.Created || created.SessionId is null)
+                        {
+                            logger.LogWarning("Job blocked: {Username} ({UserId}), reason=all_dup_cmds", username, userId);
+                            var message = JobMessageFormatter.ClampForTelegram(
+                                JobMessageFormatter.BuildConflictsMessage(created.SkippedPairs)
+                                + JobMessageFormatter.BuildUpToDateMessage(submitted.UpToDateExports, submission.Commands.Count > 1)
+                                + JobMessageFormatter.BuildMissingFilesMessage(submitted.MissingFiles));
+                            await CancelSelectionAsync(userId, session, cancellationToken, message);
+                            return;
+                        }
+
+                        var sessionId = created.SessionId.Value;
+                        var skippedPairs = created.SkippedPairs;
+                        var queuedCommandNames = submitted.QueuedCommands.Select(GetCommandDisplayName).ToArray();
+                        var queuedSectionNames = ExtractSectionNames(submitted.QueuedFiles);
+                        var queuedMessage = JobMessageFormatter.ClampForTelegram(
+                            JobMessageFormatter.BuildJobQueuedMessage(
+                                queuedCommandNames, projectName, queuedSectionNames, submitted.QueuedFiles, skippedPairs)
+                            + JobMessageFormatter.BuildUpToDateMessage(submitted.UpToDateExports, submission.Commands.Count > 1)
+                            + JobMessageFormatter.BuildMissingFilesMessage(submitted.MissingFiles));
+
+                        logger.LogInformation(
+                            "Job queued: session={SessionId}, corr={CorrelationId}, user={Username} ({UserId}), cmds={CommandCount}, files={FileCount}, skipped={SkippedCount}, upToDate={UpToDateCount}",
+                            sessionId, submitted.CorrelationId, username, userId, submitted.QueuedCommands.Count, created.QueuedFileCount, skippedPairs.Count, submitted.UpToDateExports.Count);
+
+                        session.SessionId = sessionId;
+                        await outputService.ClearChatHistoryAsync(userId, session, cancellationToken);
+
+                        session.Selection.Reset(session.RootPath);
+
+                        _ = await messageTrackingService.TrackAsync(
+                            outputService.SendMessageAsync(userId, queuedMessage, cancellationToken), session,
+                            TrackedMessageKinds.JobStatus);
+                        return;
+                    }
             }
-
-            var created = queued.Session;
-            if (created.Status == SessionCreateStatus.DailyLimitExceeded)
-            {
-                logger.LogWarning(
-                    "Job blocked: {Username} ({UserId}), reason=daily_limit, queued={Queued}, requested={Requested}, limit={Limit}",
-                    username, userId, created.DailyLimitQueuedToday, queued.RequestedFileCount, _rateLimitOptions.MaxFilesPerUserPerDay);
-                await SendWarningAndCleanupAsync(
-                    userId, session, FormatDailyLimitMessage(created.DailyLimitQueuedToday), cancellationToken);
-                return;
-            }
-            if (created.Status != SessionCreateStatus.Created || created.SessionId is null)
-            {
-                logger.LogWarning("Job blocked: {Username} ({UserId}), reason=all_dup_cmds", username, userId);
-                await CancelSelectionAsync(userId, session, cancellationToken,
-                    JobMessageFormatter.BuildConflictsMessage(created.SkippedPairs)
-                    + JobMessageFormatter.BuildMissingFilesMessage(queued.MissingFiles));
-                return;
-            }
-
-            var sessionId = created.SessionId.Value;
-            var skippedPairs = created.SkippedPairs;
-            var queuedMessage = JobMessageFormatter.BuildJobQueuedMessage(commandNames, projectName, sectionNames, queued.QueuedFiles, skippedPairs)
-                + JobMessageFormatter.BuildMissingFilesMessage(queued.MissingFiles);
-
-            logger.LogInformation(
-                "Job queued: session={SessionId}, corr={CorrelationId}, user={Username} ({UserId}), cmds={CommandCount}, files={FileCount}, skipped={SkippedCount}",
-                sessionId, queued.CorrelationId, username, userId, submission.Commands.Count, created.QueuedFileCount, skippedPairs.Count);
-
-            session.SessionId = sessionId;
-            await outputService.ClearChatHistoryAsync(userId, session, cancellationToken);
-
-            session.Selection.Reset(session.RootPath);
-
-            _ = await messageTrackingService.TrackAsync(
-                outputService.SendMessageAsync(userId, queuedMessage, cancellationToken), session,
-                TrackedMessageKinds.JobStatus);
         }
         finally
         {
@@ -685,6 +706,12 @@ public sealed class SlashCommandService(
 
         return text.ToLowerInvariant();
     }
+
+    private string[] ExtractSectionNames(IEnumerable<string> files) =>
+        files.Select(file => GetModelLocation(file, _fileSystemOptions.ProjectDirectoryName).Section)
+            .OfType<string>()
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
 
     private static (string Project, string? Section) GetModelLocation(string filePath, string projectDirectoryName)
     {

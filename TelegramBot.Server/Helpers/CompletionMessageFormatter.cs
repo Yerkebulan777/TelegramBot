@@ -21,13 +21,34 @@ public static class CompletionMessageFormatter
     {
         var failed = session.Failed.ToList();
         var warned = session.Warned.ToList();
+        var upToDate = session.UpToDate.ToList();
         var summary = new StringBuilder();
-        AppendJobLines(summary, session);
+        var (fileCount, hasMultipleCommands) = AppendJobLines(summary, session);
+
+        var allUpToDate = upToDate.Count > 0
+            && upToDate.Count == session.Commands.Count
+            && warned.Count == 0;
+        if (allUpToDate)
+        {
+            _ = summary.Append('\n').Append(fileCount == 1
+                ? "✅ файл уже актуален"
+                : "✅ файлы уже актуальны");
+            return ClampToTelegramLimit(summary);
+        }
 
         var duration = session.DurationSeconds is > 0 ? $" ({FormatDuration(session.DurationSeconds.Value)})" : "";
         _ = summary.Append('\n').Append(StatusLine(failed.Count > 0, warned.Count > 0)).Append(duration);
-        AppendNotes(summary, "Ошибка:", failed);
-        AppendNotes(summary, "Предупреждение:", warned);
+        AppendCommandSection(summary, "Ошибка:", failed, hasMultipleCommands, includeReason: true);
+        AppendCommandSection(summary, "Предупреждение:", warned, hasMultipleCommands, includeReason: true);
+        if (upToDate.Count > 0)
+        {
+            AppendCommandSection(
+                summary,
+                upToDate.Count == 1 ? "Уже актуален:" : "Уже актуальны:",
+                upToDate,
+                hasMultipleCommands,
+                includeReason: false);
+        }
         return ClampToTelegramLimit(summary);
     }
 
@@ -41,7 +62,7 @@ public static class CompletionMessageFormatter
         _ => "⚠️ Последняя ошибка"
     };
 
-    private static void AppendJobLines(StringBuilder summary, SessionCompletionSummary session)
+    private static (int FileCount, bool HasMultipleCommands) AppendJobLines(StringBuilder summary, SessionCompletionSummary session)
     {
         var commands = new List<string>();
         var commandSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -80,6 +101,7 @@ public static class CompletionMessageFormatter
         }
 
         AppendCappedLines(summary, fileNames.Count == 0 ? ["—"] : fileNames.ConvertAll(Encode));
+        return (fileNames.Count, commands.Count > 1);
     }
 
     /// <summary>
@@ -98,7 +120,12 @@ public static class CompletionMessageFormatter
 
     private static string Encode(string text) => WebUtility.HtmlEncode(text);
 
-    private static void AppendNotes(StringBuilder summary, string title, List<SessionCommandInfo> commands)
+    private static void AppendCommandSection(
+        StringBuilder summary,
+        string title,
+        List<SessionCommandInfo> commands,
+        bool showCommand,
+        bool includeReason)
     {
         if (commands.Count == 0)
         {
@@ -106,34 +133,28 @@ public static class CompletionMessageFormatter
         }
 
         _ = summary.Append('\n').Append(title);
-        var shown = Math.Min(commands.Count, MaxItemsInMessage);
-        var showCommand = commands
-            .Select(command => command.CommandText)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Count() > 1;
-
-        for (var i = 0; i < shown; i++)
+        var lines = commands.ConvertAll(command =>
         {
-            var command = commands[i];
             var fileName = Path.GetFileName(command.FilePath);
             if (string.IsNullOrWhiteSpace(fileName))
             {
                 fileName = command.FilePath;
             }
 
-            _ = summary.Append('\n').Append(Encode(fileName));
+            var line = new StringBuilder(Encode(fileName));
             if (showCommand && !string.IsNullOrWhiteSpace(command.CommandText))
             {
-                _ = summary.Append(" [").Append(Encode(command.CommandText)).Append(']');
+                _ = line.Append(" [").Append(Encode(command.CommandText)).Append(']');
             }
 
-            _ = summary.Append(": ").Append(Encode(FormatReason(command)));
-        }
+            if (includeReason)
+            {
+                _ = line.Append(": ").Append(Encode(FormatReason(command)));
+            }
 
-        if (commands.Count > MaxItemsInMessage)
-        {
-            _ = summary.Append("\n…и ещё ").Append(commands.Count - MaxItemsInMessage);
-        }
+            return line.ToString();
+        });
+        AppendCappedLines(summary, lines);
     }
 
     private static void AppendCappedLines(StringBuilder summary, List<string> lines)

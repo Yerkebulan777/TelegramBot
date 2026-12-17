@@ -1,8 +1,7 @@
 using TelegramBot.Core.Config;
 using TelegramBot.Core.Constants;
-using TelegramBot.Core.Helpers;
 
-namespace TelegramBot.Worker.Services;
+namespace TelegramBot.Core.Helpers;
 
 /// <summary>
 /// Адаптация проверки актуальности экспорта из RevitBIMFusion (<c>OutputFreshness</c> и <c>ExportRequest.IsFreshOutputAvailable</c>).
@@ -29,8 +28,27 @@ public static class ExportOutputFreshness
         outputPath = string.Empty;
         exportFolder = string.Empty;
 
+        return TryGetSourceWriteUtc(revitFilePath, out var sourceWriteUtc)
+            && TryGetFreshOutput(commandText, revitFilePath, sourceWriteUtc, rootPath, out outputPath, out exportFolder);
+    }
+
+    /// <summary>
+    /// Вариант <see cref="TryGetFreshOutput"/> с уже известным <paramref name="sourceWriteUtc"/>,
+    /// чтобы не повторять <c>stat</c> исходного <c>.rvt</c> при проверке нескольких команд.
+    /// </summary>
+    public static bool TryGetFreshOutput(
+        string commandText,
+        string revitFilePath,
+        DateTime sourceWriteUtc,
+        string? rootPath,
+        out string outputPath,
+        out string exportFolder)
+    {
+        outputPath = string.Empty;
+        exportFolder = string.Empty;
+
         // В отличие от ExportRequest.FromRevitPath (RevitBIMFusion), TrimUserNameSuffix намеренно не применяется:
-        // Worker не знает Application.Username до запуска Revit; ложное «не свежо» безопасно уйдёт в Revit.
+        // без запуска Revit имя пользователя неизвестно; ложное «не свежо» безопасно уйдёт в Revit.
         if (!ExportPathResolver.TryResolveExportDirectory(
                 commandText, revitFilePath, out var exportDirectory, out var revitFileName))
         {
@@ -39,11 +57,6 @@ public static class ExportOutputFreshness
 
         if (string.IsNullOrWhiteSpace(rootPath)
             || !FileSystemOptions.IsPathWithinRoot(rootPath, exportDirectory))
-        {
-            return false;
-        }
-
-        if (!TryGetSourceWriteUtc(revitFilePath, out var sourceWriteUtc))
         {
             return false;
         }
@@ -80,21 +93,6 @@ public static class ExportOutputFreshness
         exportFolder = exportDirectory;
         return true;
     }
-
-    /// <summary>Проверяет, что выходной файл существует, не пуст, не reparse point, новее источника и моложе <paramref name="maxAge"/>.</summary>
-    public static bool IsFresh(string sourcePath, string outputPath, TimeSpan maxAge) =>
-        TryGetSourceWriteUtc(sourcePath, out var sourceWriteUtc)
-        && IsFreshOutput(sourceWriteUtc, outputPath, maxAge);
-
-    /// <summary>Набор свежий, если маркер и все файлы новее источника и список файлов совпадает с записанным в маркере.</summary>
-    public static bool IsFreshWithManifest(
-        string sourcePath,
-        string markerPath,
-        string directory,
-        string searchPattern,
-        TimeSpan maxAge) =>
-        TryGetSourceWriteUtc(sourcePath, out var sourceWriteUtc)
-        && IsFreshWithManifest(sourceWriteUtc, markerPath, directory, searchPattern, maxAge);
 
     private static bool IsFreshWithManifest(
         DateTime sourceWriteUtc,

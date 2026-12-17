@@ -6,6 +6,23 @@ internal static partial class SqlQueries
 {
     internal static class Commands
     {
+        internal const string GetActiveFilePaths = @"
+            SELECT DISTINCT FilePath
+            FROM Commands
+            WHERE Status IN ('pending', 'processing')
+              AND FilePath = ANY(@FilePaths);";
+
+        internal const string GetUserReadyDataFilePaths = @"
+            SELECT DISTINCT c.FilePath
+            FROM Commands c
+            JOIN Sessions s ON s.SessionId = c.SessionId
+            WHERE c.CommandText = 'DATA'
+              AND c.Status = 'Done'
+              AND c.ExportFolder IS NOT NULL
+              AND s.UserId = @UserId
+              AND s.Status != 'Deleted'
+              AND c.FilePath = ANY(@FilePaths);";
+
         internal const string GetActiveConflicts = @"
             SELECT c.CommandText AS Command, c.FilePath, c.CommandId, c.SessionId, c.Status, c.CreatedAt
             FROM Commands c
@@ -33,7 +50,7 @@ internal static partial class SqlQueries
             RETURNING CommandText, FilePath";
 
         internal const string GetBySession = @"
-            SELECT c.CommandText AS Command, c.FilePath AS FileName, c.Status, c.CommandId, c.ErrorMessage, c.RootPath
+            SELECT c.CommandText AS Command, c.FilePath AS FileName, c.Status, c.CommandId, c.ErrorMessage, c.RootPath, c.IsUpToDate
             FROM Commands c
             JOIN Sessions s ON s.SessionId = c.SessionId
             WHERE c.SessionId = @SessionId
@@ -42,7 +59,7 @@ internal static partial class SqlQueries
             ORDER BY c.ExecutionOrder, c.CommandId;";
 
         internal const string GetByIdForOwner = @"
-            SELECT c.CommandText AS Command, c.FilePath AS FileName, c.Status, c.CommandId, c.ErrorMessage, c.RootPath
+            SELECT c.CommandText AS Command, c.FilePath AS FileName, c.Status, c.CommandId, c.ErrorMessage, c.RootPath, c.IsUpToDate
             FROM Commands c
             JOIN Sessions s ON s.SessionId = c.SessionId
             WHERE c.CommandId = @CommandId
@@ -116,6 +133,7 @@ internal static partial class SqlQueries
                 ProcessId = @ProcessId,
                 ErrorMessage = @ErrorMessage,
                 ExportFolder = @ExportFolder,
+                IsUpToDate = @IsUpToDate,
                 Lease = NULL,
                 NextRetryAt = NULL
             WHERE CommandId = @CommandId
@@ -265,7 +283,7 @@ internal static partial class SqlQueries
 
         // Все не-Deleted строки сессии. Warning плагина — Status=Done и непустой ErrorMessage (см. SessionCompletionSummary.Warned).
         internal const string GetCommandsForCompletion = @"
-            SELECT FilePath, RootPath, CommandText, Status, ErrorMessage, ExportFolder
+            SELECT FilePath, RootPath, CommandText, Status, ErrorMessage, ExportFolder, IsUpToDate
             FROM Commands
             WHERE SessionId = @SessionId
               AND Status != 'Deleted'

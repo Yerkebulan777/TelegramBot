@@ -30,24 +30,24 @@ public sealed class SessionDataService(
     /// Транзакция берёт user-level advisory lock и пересчитывает лимит до INSERT.
     /// </summary>
     public async Task<SessionCreateResult> CreateSessionWithCommandsAsync(
-        IEnumerable<string> commandText,
-        IEnumerable<string> files,
+        IReadOnlyList<CommandQueueItem> commandPairs,
         long userId,
         string username,
-        int filesAmount,
         string rootPath,
         string? projectName = null,
-        IEnumerable<int>? commandPriorities = null,
         string? correlationId = null,
         int maxFilesPerUserPerDay = 0)
     {
-        var commands = commandText.Distinct(StringComparer.Ordinal).ToArray();
-        var fileList = files.Distinct(StringComparer.Ordinal).ToArray();
+        var pairs = commandPairs
+            .DistinctBy(pair => (pair.CommandText, pair.FilePath))
+            .ToArray();
 
-        if (commands.Length == 0 || fileList.Length == 0 || string.IsNullOrWhiteSpace(rootPath))
+        if (pairs.Length == 0 || string.IsNullOrWhiteSpace(rootPath))
         {
-            throw new ArgumentException("Commands, files, and root path must not be empty");
+            throw new ArgumentException("Command pairs and root path must not be empty");
         }
+
+        var distinctFileCount = pairs.Select(pair => pair.FilePath).Distinct(StringComparer.Ordinal).Count();
 
         await using var conn = await CreateOpenConnectionAsync();
         await using var tx = await conn.BeginTransactionAsync();
@@ -60,12 +60,12 @@ public sealed class SessionDataService(
                 SqlQueries.Sessions.CountQueuedFilesByUserSince,
                 new { UserId = userId, SinceUtc = DateTime.UtcNow.AddDays(-1) },
                 tx);
-            if (fileList.Length > maxFilesPerUserPerDay - queuedToday)
+            if (distinctFileCount > maxFilesPerUserPerDay - queuedToday)
             {
                 await tx.RollbackAsync();
                 Logger.LogWarning(
                     "Session rejected: daily file limit for user {UserId}, queued={Queued}, requested={Requested}, limit={Limit}",
-                    userId, queuedToday, fileList.Length, maxFilesPerUserPerDay);
+                    userId, queuedToday, distinctFileCount, maxFilesPerUserPerDay);
                 return SessionCreateResult.DailyLimitExceeded(queuedToday);
             }
         }
@@ -73,37 +73,22 @@ public sealed class SessionDataService(
         correlationId ??= Guid.NewGuid().ToString("N");
         var sessionId = await conn.QuerySingleAsync<int>(
             SqlQueries.Sessions.Insert,
-            new { UserId = userId, Username = username, CorrelationId = correlationId, ProjectName = projectName, FilesAmount = filesAmount },
+            new { UserId = userId, Username = username, CorrelationId = correlationId, ProjectName = projectName, FilesAmount = distinctFileCount },
             tx);
 
-        var totalRows = commands.Length * fileList.Length;
+        var totalRows = pairs.Length;
         var commandTexts = new string[totalRows];
         var filePaths = new string[totalRows];
         var orders = new int[totalRows];
         var priorities = new int[totalRows];
-        var priorityArray = commandPriorities?.ToArray();
 
-        var index = 0;
-        var cmdIdx = 0;
-        foreach (var cmd in commands)
+        for (var i = 0; i < totalRows; i++)
         {
-            var priority = priorityArray != null && cmdIdx < priorityArray.Length
-                ? priorityArray[cmdIdx]
-                : CommandPriorities.Default;
-
-            foreach (var file in fileList)
-            {
-                commandTexts[index] = cmd;
-                filePaths[index] = file;
-                orders[index] = index + 1;
-                priorities[index] = priority;
-                index++;
-            }
-
-            cmdIdx++;
+            commandTexts[i] = pairs[i].CommandText;
+            filePaths[i] = pairs[i].FilePath;
+            orders[i] = i + 1;
+            priorities[i] = pairs[i].Priority;
         }
-
-        var allPairs = commandTexts.Zip(filePaths, (c, f) => (Command: c, FilePath: f)).ToArray();
 
         // ON CONFLICT DO NOTHING отсекает только конфликтующие (команда, файл)-пары —
         // остальные пары из этого же запроса вставляются штатно.
@@ -112,7 +97,10 @@ public sealed class SessionDataService(
             tx)).ToList();
 
         var insertedPairs = insertedRows.Select(r => (r.CommandText, r.FilePath)).ToHashSet();
-        var skipped = allPairs.Where(p => !insertedPairs.Contains(p)).ToArray();
+        var skipped = pairs
+            .Select(pair => (Command: pair.CommandText, pair.FilePath))
+            .Where(pair => !insertedPairs.Contains(pair))
+            .ToArray();
         var conflicts = skipped.Length == 0
             ? new Dictionary<(string, string), CommandConflict>()
             : (await conn.QueryAsync<CommandConflict>(SqlQueries.Commands.GetActiveConflicts,

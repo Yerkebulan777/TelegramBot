@@ -103,7 +103,8 @@ public sealed class CommandDataService(
         string status,
         int? processId = null,
         string? errorMessage = null,
-        string? exportFolder = null)
+        string? exportFolder = null,
+        bool isUpToDate = false)
     {
         if (status is not Statuses.Done and not Statuses.Failed)
         {
@@ -137,6 +138,7 @@ public sealed class CommandDataService(
                         ProcessId = processId,
                         ErrorMessage = errorMessage,
                         ExportFolder = exportFolder,
+                        IsUpToDate = isUpToDate,
                         ClaimedLease = command.Lease,
                     },
                     transaction,
@@ -249,6 +251,36 @@ public sealed class CommandDataService(
         return (await conn.QueryAsync<CommandRerunSnapshot>(
             SqlQueries.Commands.GetRerunSnapshots,
             new { CommandIds = commandIds, SessionId = sessionId, UserId = userId })).ToList();
+    }
+
+    /// <summary>Файлы из списка, для которых сейчас есть активная команда (<c>pending</c> или <c>processing</c>).</summary>
+    public async Task<HashSet<string>> GetActiveFilePathsAsync(IReadOnlyList<string> filePaths)
+    {
+        if (filePaths.Count == 0)
+        {
+            return new HashSet<string>(StringComparer.Ordinal);
+        }
+
+        await using var conn = await CreateOpenConnectionAsync();
+        var active = await conn.QueryAsync<string>(
+            SqlQueries.Commands.GetActiveFilePaths,
+            new { FilePaths = filePaths as string[] ?? filePaths.ToArray() });
+        return active.ToHashSet(StringComparer.Ordinal);
+    }
+
+    /// <summary>Файлы, для которых у пользователя уже есть не удалённый успешный <c>DATA</c>-экспорт для <c>/ask</c>.</summary>
+    public async Task<HashSet<string>> GetUserReadyDataFilePathsAsync(long userId, IReadOnlyList<string> filePaths)
+    {
+        if (filePaths.Count == 0)
+        {
+            return new HashSet<string>(StringComparer.Ordinal);
+        }
+
+        await using var conn = await CreateOpenConnectionAsync();
+        var ready = await conn.QueryAsync<string>(
+            SqlQueries.Commands.GetUserReadyDataFilePaths,
+            new { UserId = userId, FilePaths = filePaths as string[] ?? filePaths.ToArray() });
+        return ready.ToHashSet(StringComparer.Ordinal);
     }
 
     /// <summary>Мягкое удаление команды владельца. processing не удаляется.</summary>

@@ -211,6 +211,10 @@ public sealed class SessionManagementHandler(
             var label = CompletionMessageFormatter.StatusLabel(command.Status);
             detail += $"\n{label}: {reason}";
         }
+        else if (command.Status == Statuses.Done && command.IsUpToDate)
+        {
+            detail += "\n✅ Файл уже актуален (экспорт не требовался)";
+        }
         await outputService.EditMessageTextWithKeyboardAsync(
             context.UserId, context.MessageId,
             detail, keyboard);

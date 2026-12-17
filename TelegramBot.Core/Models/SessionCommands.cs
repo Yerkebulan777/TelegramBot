@@ -9,4 +9,5 @@ public class SessionCommands
     public string? ErrorMessage { get; set; }
     public string? RootPath { get; set; }
     public int CommandId { get; set; }
+    public bool IsUpToDate { get; set; }
 }
