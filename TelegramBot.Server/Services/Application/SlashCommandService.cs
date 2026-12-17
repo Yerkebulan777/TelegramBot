@@ -152,9 +152,13 @@ public sealed class SlashCommandService(
                 await SendWarningAndCleanupAsync(userId, session, "⚠️ Сначала выберите проект.", cancellationToken);
                 return;
 
+            case SelectionFlow.ConfirmOutcomeKind.BlockedNoSections:
+                logger.LogDebug("Section confirm blocked: {Username} ({UserId}), reason=no_sections", username, userId);
+                await SendWarningAndCleanupAsync(userId, session, "⚠️ Сначала выберите хотя бы один раздел.", cancellationToken);
+                return;
+
             case SelectionFlow.ConfirmOutcomeKind.Advanced:
-                logger.LogDebug("{Username} ({UserId}) confirmed project '{Project}', nav to 01_PROJECT",
-                    username, userId, Path.GetFileName(Path.GetDirectoryName(flow.CurrentPath)));
+                logger.LogDebug("{Username} ({UserId}) confirm advanced to '{Path}'", username, userId, flow.CurrentPath);
                 await RenderSelectionAsync(userId, session);
                 await CleanupCurrentViewAsync(userId, session, cancellationToken);
                 return;

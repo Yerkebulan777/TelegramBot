@@ -32,7 +32,10 @@ public sealed class SelectionFlow
         /// <summary>Файлы не выбраны — отправка заблокирована.</summary>
         BlockedNoFiles,
 
-        /// <summary>Переход глубже: выбранный проект открыт как 01_PROJECT.</summary>
+        /// <summary>На уровне разделов ничего не выбрано — переход заблокирован.</summary>
+        BlockedNoSections,
+
+        /// <summary>Переход глубже: открыт проект (01_PROJECT) или следующий раздел очереди.</summary>
         Advanced,
 
         /// <summary>Сформирована заявка на отправку в очередь.</summary>
@@ -46,6 +49,9 @@ public sealed class SelectionFlow
     public sealed record ConfirmOutcome(ConfirmOutcomeKind Kind, JobSubmission? Submission = null);
 
     private readonly HashSet<string> _selectedFiles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _selectedSections = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Queue<string> _sectionQueue = new();
+    private int _queueTotal;
     private readonly List<string> _pendingCommands = [];
     private readonly string _projectDirectoryName;
     private readonly string _rvtDirectoryName;
@@ -67,6 +73,15 @@ public sealed class SelectionFlow
 
     /// <summary>Выбранные файлы.</summary>
     public IReadOnlySet<string> SelectedFiles => _selectedFiles;
+
+    /// <summary>Отмеченные на уровне разделов папки разделов.</summary>
+    public IReadOnlySet<string> SelectedSections => _selectedSections;
+
+    /// <summary>Сколько разделов очереди ещё впереди; 0 — открыт последний (или очереди нет).</summary>
+    public int PendingSectionsCount => _sectionQueue.Count;
+
+    /// <summary>Номер открытого раздела в очереди (с 1) и размер очереди — для подписи кнопки.</summary>
+    public (int Position, int Total) QueueProgress => (_queueTotal - _sectionQueue.Count, _queueTotal);
 
     /// <summary>Текущий уровень навигации.</summary>
     public Level CurrentLevel => GetLevel(CurrentPath, _rootPath, _projectDirectoryName);
@@ -136,21 +151,42 @@ public sealed class SelectionFlow
     // ────────────────────────── Навигация ──────────────────────────
 
     /// <summary>
-    /// Открывает папку по уже разрешённому пути. С уровня проектов — одиночный выбор:
-    /// предыдущий выбор сбрасывается, путь углубляется в 01_PROJECT.
+    /// Открывает папку по уже разрешённому пути (только навигация). С уровня проектов — одиночный выбор:
+    /// предыдущий выбор файлов и разделов сбрасывается, путь углубляется в 01_PROJECT.
     /// </summary>
     public void OpenFolder(string newPath)
     {
         if (CurrentLevel == Level.Project)
         {
             _selectedFiles.Clear();
+            _selectedSections.Clear();
             newPath = Path.Combine(newPath, _projectDirectoryName);
         }
 
         CurrentPath = newPath;
     }
 
-    /// <summary>Шаг назад: с уровня файлов — в папку раздела (или вверх из подпапки 01_RVT), иначе — на корень.</summary>
+    /// <summary>Уровень разделов: переключает отметку раздела; в разделы заходит <see cref="Confirm"/> по очереди.</summary>
+    public void ToggleSection(string sectionPath)
+    {
+        if (_selectedSections.Remove(sectionPath))
+        {
+            // Снятый раздел не должен незаметно уйти в отправку файлами, выбранными в нём раньше.
+            var prefix = sectionPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            _ = _selectedFiles.RemoveWhere(file => file.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+            return;
+        }
+
+        _ = _selectedSections.Add(sectionPath);
+    }
+
+    /// <summary>Добавляет разделы к выбору («Выбрать все» на уровне разделов).</summary>
+    public void AddSections(IEnumerable<string> sectionPaths) => _selectedSections.UnionWith(sectionPaths);
+
+    /// <summary>
+    /// Шаг назад: с уровня файлов — в папку раздела (или вверх из подпапки 01_RVT), сбросив очередь разделов;
+    /// иначе — на корень, сбросив отметки разделов.
+    /// </summary>
     public void GoBack()
     {
         if (CurrentLevel == Level.Files)
@@ -164,10 +200,14 @@ public sealed class SelectionFlow
                 parent = Path.GetDirectoryName(parent) ?? _rootPath;
             }
 
+            // Назад из очереди разделов возвращает к списку разделов; очередь строится заново.
+            _sectionQueue.Clear();
+            _queueTotal = 0;
             CurrentPath = parent;
         }
         else
         {
+            _selectedSections.Clear();
             CurrentPath = _rootPath;
         }
     }
@@ -198,20 +238,15 @@ public sealed class SelectionFlow
     }
 
     /// <summary>Добавляет файлы к выбору («Выбрать все»).</summary>
-    public void AddFiles(IEnumerable<string> filePaths)
-    {
-        foreach (var filePath in filePaths)
-        {
-            _ = _selectedFiles.Add(filePath);
-        }
-    }
+    public void AddFiles(IEnumerable<string> filePaths) => _selectedFiles.UnionWith(filePaths);
 
     // ────────────────────────── Подтверждение ──────────────────────────
 
     /// <summary>
     /// Кнопка подтверждения. На уровне проектов — продвижение в 01_PROJECT выбранного
-    /// проекта; на уровнях разделов/файлов — снятие активности выбора файлов и заявка
-    /// на отправку (снимок команд × файлов). Запись в БД выполняет вызывающий.
+    /// проекта; на уровне разделов — очередь из отмеченных разделов и переход в первый; на уровне
+    /// файлов — переход в следующий раздел очереди, а когда очередь пуста — заявка на отправку
+    /// (снимок команд × файлов). Запись в БД выполняет вызывающий.
     /// </summary>
     public ConfirmOutcome Confirm()
     {
@@ -228,6 +263,30 @@ public sealed class SelectionFlow
             return new ConfirmOutcome(ConfirmOutcomeKind.Advanced);
         }
 
+        if (CurrentLevel == Level.Sections)
+        {
+            if (_selectedSections.Count == 0)
+            {
+                return new ConfirmOutcome(ConfirmOutcomeKind.BlockedNoSections);
+            }
+
+            // Разделы проходим по одному в алфавитном порядке; один раздел — просто открывается.
+            _sectionQueue.Clear();
+            foreach (var section in _selectedSections.OrderBy(static s => s, StringComparer.OrdinalIgnoreCase))
+            {
+                _sectionQueue.Enqueue(section);
+            }
+
+            _queueTotal = _sectionQueue.Count;
+            return AdvanceToNextSection();
+        }
+
+        // Раздел без выбранных файлов в очереди пропускается; файлы копятся в одном наборе на все разделы.
+        if (_sectionQueue.Count > 0)
+        {
+            return AdvanceToNextSection();
+        }
+
         if (_selectedFiles.Count == 0)
         {
             return new ConfirmOutcome(ConfirmOutcomeKind.BlockedNoFiles);
@@ -236,6 +295,12 @@ public sealed class SelectionFlow
         return new ConfirmOutcome(
             ConfirmOutcomeKind.ReadyToSubmit,
             new JobSubmission(_pendingCommands.ToArray(), _selectedFiles.ToArray()));
+    }
+
+    private ConfirmOutcome AdvanceToNextSection()
+    {
+        CurrentPath = _sectionQueue.Dequeue();
+        return new ConfirmOutcome(ConfirmOutcomeKind.Advanced);
     }
 
     // ────────────────────────── Сброс ──────────────────────────
@@ -252,6 +317,9 @@ public sealed class SelectionFlow
 
         _pendingCommands.Clear();
         _selectedFiles.Clear();
+        _selectedSections.Clear();
+        _sectionQueue.Clear();
+        _queueTotal = 0;
         CurrentPath = _rootPath;
     }
 

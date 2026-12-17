@@ -113,7 +113,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
 
     private InlineKeyboardMarkup BuildSectionKeyboard(UserSession session, string path)
     {
-        var selected = session.Selection.SelectedFiles;
+        var selected = session.Selection.SelectedSections;
         var buttons = new List<List<InlineKeyboardButton>>
         {
             new() { InlineKeyboardButton.WithCallbackData("⬅️ Назад", CallbackPrefixes.OpenFolder) }
@@ -123,13 +123,24 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
         var folders = GetSectionFolders(path);
         foreach (var dir in folders)
         {
-            var prefix = dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            var hasSelection = selected.Any(file => file.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
-            var label = $"{(hasSelection ? "✅ " : "📁 ")}{Path.GetFileName(dir)}";
+            var label = $"{(selected.Contains(dir) ? "✅ " : "📁 ")}{Path.GetFileName(dir)}";
             buttons.Add([InlineKeyboardButton.WithCallbackData(label, $"{CallbackPrefixes.OpenFolder}{CreateSelectionToken(dir)}")]);
         }
 
+        AddSelectionFooter(buttons);
+
         return new InlineKeyboardMarkup(buttons);
+    }
+
+    /// <summary>«Выбрать все» и «Подтвердить/Отмена» — общий низ экранов разделов и файлов.</summary>
+    private static void AddSelectionFooter(List<List<InlineKeyboardButton>> buttons, string confirmText = ButtonTexts.Confirm)
+    {
+        buttons.Add([InlineKeyboardButton.WithCallbackData("Выбрать все", CallbackPrefixes.SelectAllSectionFolders)]);
+        buttons.Add(
+        [
+            InlineKeyboardButton.WithCallbackData(confirmText, CallbackPrefixes.ConfirmFileSelection),
+            InlineKeyboardButton.WithCallbackData(ButtonTexts.Cancel, CallbackPrefixes.CancelFileSelection)
+        ]);
     }
 
     /// <summary>
@@ -164,12 +175,12 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
             }
         }
 
-        buttons.Add([InlineKeyboardButton.WithCallbackData("Выбрать все", CallbackPrefixes.SelectAllSectionFolders)]);
-        buttons.Add(
-        [
-            InlineKeyboardButton.WithCallbackData(ButtonTexts.Confirm, CallbackPrefixes.ConfirmFileSelection),
-            InlineKeyboardButton.WithCallbackData(ButtonTexts.Cancel, CallbackPrefixes.CancelFileSelection)
-        ]);
+        // Пока впереди есть разделы очереди, подтверждение ведёт в следующий, а не отправляет задание.
+        var flow = session.Selection;
+        var confirmText = flow.PendingSectionsCount > 0
+            ? $"➡️ Далее ({flow.QueueProgress.Position}/{flow.QueueProgress.Total})"
+            : ButtonTexts.Confirm;
+        AddSelectionFooter(buttons, confirmText);
 
         return new InlineKeyboardMarkup(buttons);
     }
@@ -210,7 +221,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
     }
 
     /// <summary>Папки разделов внутри ProjectDirectoryName, имя которых содержит известный acronym.</summary>
-    private static List<string> GetSectionFolders(string path)
+    public static List<string> GetSectionFolders(string path)
     {
         if (Directory.Exists(path))
         {

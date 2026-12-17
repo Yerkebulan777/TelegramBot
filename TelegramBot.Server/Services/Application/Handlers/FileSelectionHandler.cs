@@ -72,8 +72,15 @@ public sealed class FileSelectionHandler(
                 return;
             }
 
-            // С уровня проектов — одиночный выбор и углубление в 01_PROJECT: внутри перехода.
-            flow.OpenFolder(newPath);
+            // Уровень разделов — тоггл отметки; с уровня проектов — одиночный выбор и углубление в 01_PROJECT.
+            if (flow.CurrentLevel == SelectionFlow.Level.Sections)
+            {
+                flow.ToggleSection(newPath);
+            }
+            else
+            {
+                flow.OpenFolder(newPath);
+            }
         }
 
         await ReRenderSelectionAsync(context, "");
@@ -86,16 +93,25 @@ public sealed class FileSelectionHandler(
         var flow = session.Selection;
         session.FileSelectionMessageId = context.MessageId;
 
-        var path = string.IsNullOrEmpty(context.ParsedCallback.Argument)
+        var sectionsLevel = flow.CurrentLevel == SelectionFlow.Level.Sections;
+        // Разделы — всегда от текущей папки, не от аргумента callback.
+        var path = string.IsNullOrEmpty(context.ParsedCallback.Argument) || sectionsLevel
             ? flow.CurrentPath
             : context.ParsedCallback.Argument;
 
         if (ValidatePathWithinRoot(session.RootPath, path, "select-all", context))
         {
-            flow.AddFiles(fileBrowser.GetSelectableFiles(path));
+            if (sectionsLevel)
+            {
+                flow.AddSections(FileSystemBrowser.GetSectionFolders(path));
+            }
+            else
+            {
+                flow.AddFiles(fileBrowser.GetSelectableFiles(path));
+            }
         }
 
-        await ReRenderSelectionAsync(context, "Все файлы выбраны");
+        await ReRenderSelectionAsync(context, sectionsLevel ? "Все разделы выбраны" : "Все файлы выбраны");
     }
 
     private async Task HandleFileToggleAsync(CallbackContext context, CancellationToken cancellationToken)
