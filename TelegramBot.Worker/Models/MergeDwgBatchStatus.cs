@@ -4,7 +4,6 @@ namespace TelegramBot.Worker.Models;
 public sealed record MergeDwgBatchStatus
 {
     public required bool Success { get; init; }
-    public string? FolderPath { get; init; }
     public string? SavePath { get; init; }
     public string? Message { get; init; }
     public string? LogPath { get; init; }
