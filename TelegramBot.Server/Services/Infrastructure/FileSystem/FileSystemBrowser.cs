@@ -75,8 +75,12 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
             fileCandidates = GetFilesLevelCandidates(currentPath);
         }
 
-        var paths = fileCandidates?.Select(static candidate => candidate.Path)
-            ?? (level == SelectionFlow.Level.Sections ? GetSectionFolders(currentPath) : GetProjectFolders(currentPath));
+        IEnumerable<string> paths = level switch
+        {
+            SelectionFlow.Level.Files => fileCandidates!.Select(static candidate => candidate.Path),
+            SelectionFlow.Level.Sections => GetSectionFolders(currentPath),
+            _ => GetProjectFolders(currentPath)
+        };
         return paths.FirstOrDefault(path => string.Equals(CreateSelectionToken(path), callbackArgument, StringComparison.OrdinalIgnoreCase));
     }
 
@@ -135,7 +139,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
     /// <summary>«Выбрать все» и «Подтвердить/Отмена» — общий низ экранов разделов и файлов.</summary>
     private static void AddSelectionFooter(List<List<InlineKeyboardButton>> buttons, string confirmText = ButtonTexts.Confirm)
     {
-        buttons.Add([InlineKeyboardButton.WithCallbackData("Выбрать все", CallbackPrefixes.SelectAllSectionFolders)]);
+        buttons.Add([InlineKeyboardButton.WithCallbackData("Выбрать все", CallbackPrefixes.SelectAll)]);
         buttons.Add(
         [
             InlineKeyboardButton.WithCallbackData(confirmText, CallbackPrefixes.ConfirmFileSelection),
@@ -175,12 +179,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
             }
         }
 
-        // Пока впереди есть разделы очереди, подтверждение ведёт в следующий, а не отправляет задание.
-        var flow = session.Selection;
-        var confirmText = flow.PendingSectionsCount > 0
-            ? $"➡️ Далее ({flow.QueueProgress.Position}/{flow.QueueProgress.Total})"
-            : ButtonTexts.Confirm;
-        AddSelectionFooter(buttons, confirmText);
+        AddSelectionFooter(buttons, session.Selection.ConfirmButtonText);
 
         return new InlineKeyboardMarkup(buttons);
     }

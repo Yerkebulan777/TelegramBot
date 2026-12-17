@@ -24,7 +24,7 @@ public sealed class ProjectCleanupHandler(
         [InlineKeyboardButton.WithCallbackData(ButtonTexts.Cancel, CallbackPrefixes.CancelCommandSelection)];
 
     /// <summary>Проекты, по которым обход или удаление уже идёт в фоне: второй запуск того же проекта не нужен.</summary>
-    private readonly ConcurrentDictionary<string, byte> _running = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _projectsInProgress = new(StringComparer.OrdinalIgnoreCase);
 
     public override HashSet<string> SupportedPrefixes { get; } =
     [
@@ -64,7 +64,7 @@ public sealed class ProjectCleanupHandler(
         var projectDirectory = Path.Combine(project, fileSystemOptions.Value.ProjectDirectoryName);
         var projectName = Path.GetFileName(project);
 
-        if (!_running.TryAdd(projectDirectory, 0))
+        if (!_projectsInProgress.TryAdd(projectDirectory, 0))
         {
             await outputService.AnswerCallbackAsync(context, $"⏳ {projectName}: очистка уже выполняется.");
             return;
@@ -78,7 +78,7 @@ public sealed class ProjectCleanupHandler(
         }
         catch
         {
-            _ = _running.TryRemove(projectDirectory, out _);
+            _ = _projectsInProgress.TryRemove(projectDirectory, out _);
             throw;
         }
 
@@ -137,7 +137,7 @@ public sealed class ProjectCleanupHandler(
         }
         finally
         {
-            _ = _running.TryRemove(projectDirectory, out _);
+            _ = _projectsInProgress.TryRemove(projectDirectory, out _);
         }
     }
 

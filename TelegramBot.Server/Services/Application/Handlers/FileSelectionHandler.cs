@@ -15,7 +15,7 @@ public sealed class FileSelectionHandler(
     public override HashSet<string> SupportedPrefixes { get; } =
     [
         CallbackPrefixes.File,
-        CallbackPrefixes.SelectAllSectionFolders,
+        CallbackPrefixes.SelectAll,
         CallbackPrefixes.OpenFolder,
         CallbackPrefixes.ConfirmFileSelection,
         CallbackPrefixes.CancelFileSelection
@@ -26,7 +26,7 @@ public sealed class FileSelectionHandler(
         return context.ParsedCallback.Prefix switch
         {
             CallbackPrefixes.File => HandleFileToggleAsync(context, cancellationToken),
-            CallbackPrefixes.SelectAllSectionFolders => HandleSelectAllAsync(context, cancellationToken),
+            CallbackPrefixes.SelectAll =>HandleSelectAllAsync(context, cancellationToken),
             CallbackPrefixes.OpenFolder => HandleOpenFolderAsync(context, cancellationToken),
             CallbackPrefixes.ConfirmFileSelection => HandleConfirmAsync(context, cancellationToken),
             CallbackPrefixes.CancelFileSelection => HandleCancelAsync(context, cancellationToken),

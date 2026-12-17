@@ -64,7 +64,7 @@ public static class CallbackPrefixes
     public const string DeleteSessionByType = "DELETESESSIONBYTYPE:";
 
     /// <summary>Выбрать все папки разделов.</summary>
-    public const string SelectAllSectionFolders = "SELECTALLSECTIONS:";
+    public const string SelectAll = "SELECTALLSECTIONS:"; // значение не менять: живые сообщения в Telegram
 
     /// <summary>Навигация внутрь раздела (список файлов) или назад, без сброса выбора.</summary>
     public const string OpenFolder = "OPENFOLDER:";

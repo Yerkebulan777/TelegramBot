@@ -1,4 +1,5 @@
 using TelegramBot.Core.Config;
+using TelegramBot.Core.Constants;
 
 namespace TelegramBot.Core.Models;
 
@@ -77,11 +78,12 @@ public sealed class SelectionFlow
     /// <summary>Отмеченные на уровне разделов папки разделов.</summary>
     public IReadOnlySet<string> SelectedSections => _selectedSections;
 
-    /// <summary>Сколько разделов очереди ещё впереди; 0 — открыт последний (или очереди нет).</summary>
-    public int PendingSectionsCount => _sectionQueue.Count;
-
-    /// <summary>Номер открытого раздела в очереди (с 1) и размер очереди — для подписи кнопки.</summary>
-    public (int Position, int Total) QueueProgress => (_queueTotal - _sectionQueue.Count, _queueTotal);
+    /// <summary>
+    /// Подпись кнопки подтверждения: пока впереди есть разделы очереди, она ведёт в следующий
+    /// («Далее (n/m)»), иначе отправляет задание.
+    /// </summary>
+    public string ConfirmButtonText =>
+        _sectionQueue.Count > 0 ? $"➡️ Далее ({_queueTotal - _sectionQueue.Count}/{_queueTotal})" : ButtonTexts.Confirm;
 
     /// <summary>Текущий уровень навигации.</summary>
     public Level CurrentLevel => GetLevel(CurrentPath, _rootPath, _projectDirectoryName);
@@ -201,8 +203,7 @@ public sealed class SelectionFlow
             }
 
             // Назад из очереди разделов возвращает к списку разделов; очередь строится заново.
-            _sectionQueue.Clear();
-            _queueTotal = 0;
+            ClearQueue();
             CurrentPath = parent;
         }
         else
@@ -271,7 +272,7 @@ public sealed class SelectionFlow
             }
 
             // Разделы проходим по одному в алфавитном порядке; один раздел — просто открывается.
-            _sectionQueue.Clear();
+            ClearQueue();
             foreach (var section in _selectedSections.OrderBy(static s => s, StringComparer.OrdinalIgnoreCase))
             {
                 _sectionQueue.Enqueue(section);
@@ -297,6 +298,12 @@ public sealed class SelectionFlow
             new JobSubmission(_pendingCommands.ToArray(), _selectedFiles.ToArray()));
     }
 
+    private void ClearQueue()
+    {
+        _sectionQueue.Clear();
+        _queueTotal = 0;
+    }
+
     private ConfirmOutcome AdvanceToNextSection()
     {
         CurrentPath = _sectionQueue.Dequeue();
@@ -318,8 +325,7 @@ public sealed class SelectionFlow
         _pendingCommands.Clear();
         _selectedFiles.Clear();
         _selectedSections.Clear();
-        _sectionQueue.Clear();
-        _queueTotal = 0;
+        ClearQueue();
         CurrentPath = _rootPath;
     }
 

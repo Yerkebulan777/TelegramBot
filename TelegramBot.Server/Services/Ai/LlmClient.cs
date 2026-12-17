@@ -75,7 +75,7 @@ public sealed class LlmClient(IOptions<LlmOptions> options, ILogger<LlmClient> l
             {
                 throw new InvalidOperationException("Истекло время ожидания ответа сервиса ИИ.", ex);
             }
-            catch (Exception ex) when (attempt == 1 && ex is HttpRequestException or IOException)
+            catch (Exception ex) when (attempt == 1 && (ex is HttpRequestException or IOException))
             {
                 logger.LogWarning("LLM transport error, retrying: error={Error}", ex.Message);
             }
