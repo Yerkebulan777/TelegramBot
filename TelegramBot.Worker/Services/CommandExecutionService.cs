@@ -102,6 +102,7 @@ public sealed class CommandExecutionService(
     /// </summary>
     private Task StartPeriodicBackgroundTaskAsync()
     {
+        var ct = _shutdownCts!.Token;
         return Task.Run(async () =>
         {
             var intervalSeconds = _workerOptions.ProcessMonitorIntervalSeconds > 0
@@ -116,26 +117,26 @@ public sealed class CommandExecutionService(
 
             try
             {
-                while (await timer.WaitForNextTickAsync(_shutdownCts!.Token))
+                while (await timer.WaitForNextTickAsync(ct))
                 {
                     try
                     {
-                        await CheckProcessesHealthAsync();
+                        await CheckProcessesHealthAsync(ct);
                     }
-                    catch (Exception ex)
+                    catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                     {
                         logger.LogError(ex, "Error in {Cycle}", "process monitor");
                     }
                 }
             }
-            catch (OperationCanceledException) when (_shutdownCts?.IsCancellationRequested == true)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 // штатное завершение
             }
         });
     }
 
-    private async Task CheckProcessesHealthAsync()
+    private async Task CheckProcessesHealthAsync(CancellationToken ct)
     {
         var thresholdSeconds = Math.Max(
             RoundUpTo30Seconds(_workerOptions.UnresponsiveThresholdSeconds),
@@ -153,6 +154,7 @@ public sealed class CommandExecutionService(
 
         foreach (var (commandId, process) in processRunner.ActiveProcesses)
         {
+            ct.ThrowIfCancellationRequested();
             if (process.HasExited)
             {
                 _ = _unresponsiveSince.TryRemove(commandId, out _);
@@ -195,18 +197,18 @@ public sealed class CommandExecutionService(
                 }
                 try
                 {
-                    if (dialogDismisser.NeedsProcessKillAfterDismiss(commandId, (uint)process.Id))
+                    if (await dialogDismisser.NeedsProcessKillAfterDismissAsync(commandId, (uint)process.Id, ct))
                     {
-                        await processRunner.KillTrackedProcessAsync(
-                            commandId, _shutdownCts?.Token ?? CancellationToken.None);
+                        ct.ThrowIfCancellationRequested();
+                        await processRunner.KillTrackedProcessAsync(commandId, ct);
                     }
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
                     logger.LogWarning(ex, "Dismiss dialogs fail: id={CommandId}", commandId);
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 logger.LogWarning(ex, "Health fail: id={CommandId}", commandId);
             }

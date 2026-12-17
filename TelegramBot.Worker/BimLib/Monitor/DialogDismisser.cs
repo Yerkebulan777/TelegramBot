@@ -25,14 +25,16 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
     private readonly ConcurrentDictionary<int, int> _dismissAttempts = new();
 
     private const string _dialogWindowClass = "#32770";
+    private static readonly TimeSpan CloseVerificationDelay = TimeSpan.FromMilliseconds(500);
 
     /// <summary>
     /// Проверяет и закрывает диалоговые окна tracked-команды.
     /// Счётчик попыток — по CommandId (PID на Windows переиспользуется).
     /// Возвращает true, если ProcessRunner должен убить tracked-процесс.
     /// </summary>
-    public bool NeedsProcessKillAfterDismiss(int commandId, uint processId)
+    public async Task<bool> NeedsProcessKillAfterDismissAsync(int commandId, uint processId, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         var dialogs = FindDialogs(processId);
         if (dialogs.Count == 0)
         {
@@ -60,7 +62,7 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
 
             hasActionableDialog = true;
 
-            if (TryClickKnownDialogButton(hwndDlg, info.WindowTitle, out var dialogButton))
+            if (await TryClickKnownDialogButtonAsync(hwndDlg, info.WindowTitle, ct) is { } dialogButton)
             {
                 _logger.LogInformation("Dialog dismissed: title='{Title}', btn='{Button}', pid={Pid}, strategy=title",
                     info.WindowTitle, dialogButton, processId);
@@ -69,7 +71,7 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
             }
 
             // Стратегия 1: поиск и клик по известному тексту кнопки
-            if (TryClickKnownButton(hwndDlg, out var knownButton))
+            if (await TryClickButtonAsync(hwndDlg, _options.CloseButtonTexts, ct) is { } knownButton)
             {
                 _logger.LogInformation("Dialog dismissed: title='{Title}', btn='{Button}', pid={Pid}", info.WindowTitle, knownButton, processId);
                 dismissed = true;
@@ -77,7 +79,7 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
             }
 
             // Стратегия 2: WM_CLOSE + WM_SYSCOMMAND + SC_CLOSE
-            if (TryCloseDialogViaWindowMessage(hwndDlg))
+            if (await TryCloseDialogViaWindowMessageAsync(hwndDlg, ct))
             {
                 _logger.LogInformation("Dialog dismissed: title='{Title}', pid={Pid}, strategy=WM_CLOSE", info.WindowTitle, processId);
                 dismissed = true;
@@ -95,6 +97,7 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
             }
         }
 
+        ct.ThrowIfCancellationRequested();
         if (dismissed)
         {
             _ = _dismissAttempts.TryRemove(commandId, out _);
@@ -171,19 +174,8 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
         return _options.ExclusionDialogTitles.Any(ex => title.Contains(ex, StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>
-    /// Ищет кнопку с известным текстом среди Button-контролов.
-    /// Для найденного контрола применяет BM_CLICK + WM_COMMAND + BN_CLICKED.
-    /// </summary>
-    private bool TryClickKnownButton(IntPtr hwndDlg, out string? clickedButtonText)
+    private Task<string?> TryClickKnownDialogButtonAsync(IntPtr hwndDlg, string title, CancellationToken ct)
     {
-        return TryClickButton(hwndDlg, _options.CloseButtonTexts, out clickedButtonText);
-    }
-
-    private bool TryClickKnownDialogButton(IntPtr hwndDlg, string title, out string? clickedButtonText)
-    {
-        clickedButtonText = null;
-
         string[]? buttons = title switch
         {
             var t when ContainsAny(t, "Changes Not Saved", "Cambios no guardados")
@@ -199,7 +191,7 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
             _ => null
         };
 
-        return buttons != null && TryClickButton(hwndDlg, buttons, out clickedButtonText);
+        return buttons == null ? Task.FromResult<string?>(null) : TryClickButtonAsync(hwndDlg, buttons, ct);
     }
 
     private static bool ContainsAny(string value, params string[] needles)
@@ -207,14 +199,16 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
         return needles.Any(needle => value.Contains(needle, StringComparison.OrdinalIgnoreCase));
     }
 
-    private bool TryClickButton(IntPtr hwndDlg, IEnumerable<string> buttonTexts, out string? clickedButtonText)
+    /// <summary>
+    /// Ищет кнопку с известным текстом среди Button-контролов.
+    /// Для найденного контрола применяет BM_CLICK + WM_COMMAND + BN_CLICKED.
+    /// </summary>
+    private async Task<string?> TryClickButtonAsync(IntPtr hwndDlg, IEnumerable<string> buttonTexts, CancellationToken ct)
     {
-        clickedButtonText = null;
-
         var buttons = WindowUtil.EnumerateChildWindows(hwndDlg, "Button");
         if (buttons.Count == 0)
         {
-            return false;
+            return null;
         }
 
         foreach (var name in buttonTexts)
@@ -232,25 +226,25 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
                     continue;
                 }
 
+                ct.ThrowIfCancellationRequested();
                 _logger.LogDebug("Known button: text='{Text}', hwnd={Hwnd}, class='{Class}'", cleanText, button, cleanText);
 
                 WindowUtil.SendButtonClick(button);
                 WindowUtil.SendButtonCommandClick(hwndDlg, button);
 
                 // PostMessage лишь ставит клик в очередь: клик засчитан, только если диалог реально закрылся.
-                Thread.Sleep(500);
+                await Task.Delay(CloseVerificationDelay, ct);
                 if (!HasDialogClosed(hwndDlg))
                 {
                     _logger.LogDebug("Button click unverified (dialog still present): text='{Text}'", cleanText);
                     continue;
                 }
 
-                clickedButtonText = cleanText;
-                return true;
+                return cleanText;
             }
         }
 
-        return false;
+        return null;
     }
 
     /// <summary>
@@ -292,8 +286,9 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
     /// Закрывает диалог через отправку WM_CLOSE и WM_SYSCOMMAND + SC_CLOSE.
     /// Используется как последняя попытка перед запросом kill через ProcessRunner.
     /// </summary>
-    private static bool TryCloseDialogViaWindowMessage(IntPtr hwndDlg)
+    private static async Task<bool> TryCloseDialogViaWindowMessageAsync(IntPtr hwndDlg, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         try
         {
             // Сначала пробуем WM_CLOSE
@@ -304,14 +299,14 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
                 new IntPtr(Win32Consts.ScClose), IntPtr.Zero);
 
             // Ждём немного, чтобы проверить, закрылось ли окно
-            Thread.Sleep(500);
+            await Task.Delay(CloseVerificationDelay, ct);
 
             // Если окно всё ещё существует — считаем что не закрылось
             return HasDialogClosed(hwndDlg);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            WinApiHelper.LogError(nameof(TryCloseDialogViaWindowMessage), ex,
+            WinApiHelper.LogError(nameof(TryCloseDialogViaWindowMessageAsync), ex,
                 $"hWnd={hwndDlg}");
             return false;
         }

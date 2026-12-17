@@ -1,10 +1,16 @@
+using System.Threading.Channels;
+
 namespace TelegramBot.Core.Helpers;
 
 /// <summary>
-/// <see cref="File.Exists"/> по UNC может зависнуть на SMB. Ограничиваем ожидание, не удерживая слот обработки.
+/// Ограничивает ожидание и число одновременных вызовов <see cref="File.Exists"/> по SMB.
 /// </summary>
 public static class FileExistence
 {
+    private const int MaxConcurrentChecks = 8;
+    private const int QueueCapacity = 80;
+    private static readonly ChannelWriter<(string Path, TaskCompletionSource<bool> Completion)> _checks = StartChecks();
+
     public static async Task<List<string>> ExistingPathsAsync(
         IEnumerable<string> paths, TimeSpan perPathTimeout, CancellationToken cancellationToken)
     {
@@ -12,7 +18,7 @@ public static class FileExistence
         var existingFlags = new bool[pathList.Length];
         await Parallel.ForEachAsync(
             Enumerable.Range(0, pathList.Length),
-            new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = cancellationToken },
+            new ParallelOptions { MaxDegreeOfParallelism = MaxConcurrentChecks, CancellationToken = cancellationToken },
             async (index, ct) => existingFlags[index] = await ExistsWithinAsync(pathList[index], perPathTimeout, ct));
 
         var existing = new List<string>();
@@ -32,13 +38,57 @@ public static class FileExistence
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(timeout);
+        var token = timeoutCts.Token;
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = token.Register(() => completion.TrySetCanceled(token));
+
         try
         {
-            return await Task.Run(() => File.Exists(path), timeoutCts.Token).WaitAsync(timeoutCts.Token);
+            token.ThrowIfCancellationRequested();
+            if (!_checks.TryWrite((path, completion)))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return false;
+            }
+
+            return await completion.Task;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return false;
+        }
+    }
+
+    private static ChannelWriter<(string Path, TaskCompletionSource<bool> Completion)> StartChecks()
+    {
+        var queue = Channel.CreateBounded<(string Path, TaskCompletionSource<bool> Completion)>(QueueCapacity);
+        for (var i = 0; i < MaxConcurrentChecks; i++)
+        {
+            _ = RunChecksAsync(queue.Reader);
+        }
+
+        return queue.Writer;
+    }
+
+    private static async Task RunChecksAsync(
+        ChannelReader<(string Path, TaskCompletionSource<bool> Completion)> reader)
+    {
+        await foreach (var (path, completion) in reader.ReadAllAsync())
+        {
+            if (completion.Task.IsCompleted)
+            {
+                continue;
+            }
+
+            try
+            {
+                // Тайм-аут завершает ожидание, но следующий путь берём только после возврата File.Exists.
+                _ = completion.TrySetResult(File.Exists(path));
+            }
+            catch (Exception ex)
+            {
+                _ = completion.TrySetException(ex);
+            }
         }
     }
 }

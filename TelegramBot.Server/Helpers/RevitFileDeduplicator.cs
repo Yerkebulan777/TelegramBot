@@ -14,7 +14,8 @@ public static partial class RevitFileDeduplicator
     /// <summary>Результат отсортирован по имени файла; из копий остаётся самое короткое имя.</summary>
     public static List<string> Deduplicate(IReadOnlyCollection<string> files)
     {
-        var originals = new List<string>();
+        var originals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var originalNames = originals.GetAlternateLookup<ReadOnlySpan<char>>();
         var kept = new HashSet<string>();
 
         foreach (var path in files
@@ -22,7 +23,7 @@ public static partial class RevitFileDeduplicator
             .ThenBy(static path => path, StringComparer.Ordinal))
         {
             var name = Path.GetFileNameWithoutExtension(path);
-            if (originals.Any(original => IsCopy(name, original)))
+            if (HasOriginal(name.AsSpan(), originalNames))
             {
                 continue;
             }
@@ -34,9 +35,49 @@ public static partial class RevitFileDeduplicator
         return [.. kept.OrderBy(static path => Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)];
     }
 
-    private static bool IsCopy(string name, string original)
+    private static bool HasOriginal(
+        ReadOnlySpan<char> name, HashSet<string>.AlternateLookup<ReadOnlySpan<char>> originals)
     {
-        return name.StartsWith(original, StringComparison.OrdinalIgnoreCase)
-            && CopyTailPattern().IsMatch(name.AsSpan(original.Length));
+        if (originals.Contains(name))
+        {
+            return true;
+        }
+
+        // Якорь $ в CopyTailPattern допускает один завершающий перевод строки.
+        if (name.Length > 0 && name[^1] == '\n')
+        {
+            name = name[..^1];
+            if (originals.Contains(name))
+            {
+                return true;
+            }
+        }
+
+        while (name.Length >= 3 && name[^1] == ')')
+        {
+            var openParen = name.LastIndexOf('(');
+            if (openParen < 0 || !CopyTailPattern().IsMatch(name[openParen..]))
+            {
+                break;
+            }
+
+            name = name[..openParen];
+            if (originals.Contains(name))
+            {
+                return true;
+            }
+
+            // Пробел перед номером может быть частью имени или суффикса копии.
+            if (name.Length > 0 && name[^1] == ' ')
+            {
+                name = name[..^1];
+                if (originals.Contains(name))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 }

@@ -9,12 +9,7 @@ namespace TelegramBot.BimLib.Services;
 
 /// <summary>
 /// Определяет версию Revit по OLE-потоку BasicFileInfo внутри .rvt/.rfa-файла.
-/// Использует OpenMcdf для чтения OLE Structured Storage.
-/// Алгоритм:
-///   1. Открыть файл как OLE Compound File через OpenMcdf
-///   2. Прочитать поток "BasicFileInfo"
-///   3. Извлечь текст между маркерами (первый маркер \r\n, fallback \x04\r\x00\n\x00)
-///   4. Найти строку "Format:" и извлечь числовое значение года
+/// Читает поток порциями через OpenMcdf до строки "Format:" с цифрами года.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class RevitVersionDetector(
@@ -22,6 +17,8 @@ public sealed class RevitVersionDetector(
     ILogger<RevitVersionDetector> logger)
 {
     private const int MaxCacheEntries = 4096;
+    private const int BasicFileInfoBufferSize = 4096;
+    private static readonly Encoding BasicFileInfoEncoding = new UnicodeEncoding(bigEndian: false, byteOrderMark: false);
     private readonly ConcurrentDictionary<CacheKey, RevitDetectedVersion> _cache = new();
 
     /// <inheritdoc/>
@@ -77,7 +74,7 @@ public sealed class RevitVersionDetector(
         {
             ct.ThrowIfCancellationRequested();
 
-            var versionText = GetRevitVersionText(filePath);
+            var versionText = GetRevitVersionText(filePath, ct);
 
             if (versionText == null)
             {
@@ -136,7 +133,7 @@ public sealed class RevitVersionDetector(
     /// из поля "Format:". Текст может начинаться с чётного или нечётного байта,
     /// поэтому проверяются оба возможных выравнивания UTF-16 LE.
     /// </summary>
-    private string? GetRevitVersionText(string filePath)
+    private string? GetRevitVersionText(string filePath, CancellationToken ct)
     {
         using var root = RootStorage.OpenRead(filePath);
         using var stream = root.OpenStream("BasicFileInfo");
@@ -147,31 +144,65 @@ public sealed class RevitVersionDetector(
             return null;
         }
 
-        var streamData = new byte[stream.Length];
-        stream.ReadExactly(streamData);
-
-        for (var offset = 0; offset < 2 && offset < streamData.Length; offset++)
+        for (var offset = 0; offset < 2 && offset < stream.Length; offset++)
         {
-            var infoText = Encoding.Unicode.GetString(streamData, offset, streamData.Length - offset);
-            using var reader = new StringReader(infoText);
+            stream.Position = offset;
+            using var reader = new StreamReader(stream, BasicFileInfoEncoding, detectEncodingFromByteOrderMarks: false,
+                bufferSize: BasicFileInfoBufferSize, leaveOpen: true);
 
-            while (reader.ReadLine() is { } line)
+            var versionText = ReadVersionText(reader, ct);
+            if (versionText != null)
             {
-                line = line.Trim();
-                if (!line.StartsWith("Format:", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                var digits = line.Where(char.IsDigit).ToArray();
-                if (digits.Length > 0)
-                {
-                    return new string(digits);
-                }
+                return versionText;
             }
         }
 
         return null;
+    }
+
+    private static string? ReadVersionText(StreamReader reader, CancellationToken ct)
+    {
+        const string prefix = "FORMAT:";
+        Span<char> buffer = stackalloc char[BasicFileInfoBufferSize / sizeof(char)];
+        var matchedPrefixLength = 0;
+        StringBuilder? digits = null;
+
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var charsRead = reader.Read(buffer);
+            if (charsRead == 0)
+            {
+                return digits?.ToString();
+            }
+
+            foreach (var ch in buffer[..charsRead])
+            {
+                if (ch is '\r' or '\n')
+                {
+                    if (digits != null)
+                    {
+                        return digits.ToString();
+                    }
+
+                    matchedPrefixLength = 0;
+                }
+                else if (matchedPrefixLength == prefix.Length)
+                {
+                    if (char.IsDigit(ch))
+                    {
+                        _ = (digits ??= new StringBuilder(4)).Append(ch);
+                    }
+                }
+                else if (matchedPrefixLength >= 0 && (matchedPrefixLength > 0 || !char.IsWhiteSpace(ch)))
+                {
+                    // -1 пропускает остаток строки, если она не начинается с Format:.
+                    matchedPrefixLength = char.ToUpperInvariant(ch) == prefix[matchedPrefixLength]
+                        ? matchedPrefixLength + 1
+                        : -1;
+                }
+            }
+        }
     }
 
     private readonly record struct CacheKey(string FullPath, DateTime LastWriteTimeUtc, long Length)
