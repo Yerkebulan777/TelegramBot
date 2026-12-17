@@ -18,9 +18,9 @@ public class TelegramOutputService(
 {
     private const int MaxRetries = 2;
 
-    /// <summary>One plain-text send attempt; the durable notification sender owns retries.</summary>
-    public Task<Message> SendNotificationAsync(long userId, string message, CancellationToken cancellationToken) =>
-        botClient.SendMessage(chatId: userId, text: message, cancellationToken: cancellationToken);
+    /// <summary>One send attempt (plain text unless <paramref name="parseMode"/> is set); the durable notification sender owns retries.</summary>
+    public Task<Message> SendNotificationAsync(long userId, string message, CancellationToken cancellationToken, ParseMode parseMode = ParseMode.None) =>
+        botClient.SendMessage(chatId: userId, text: message, parseMode: parseMode, cancellationToken: cancellationToken);
 
     public async Task<Message?> SendMessageAsync(long userId, string message, CancellationToken cancellationToken = default)
     {

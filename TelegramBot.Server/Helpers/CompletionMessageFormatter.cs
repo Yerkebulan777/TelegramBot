@@ -1,10 +1,11 @@
+using System.Net;
 using System.Text;
 using TelegramBot.Core.Constants;
 using TelegramBot.Core.Models;
 
 namespace TelegramBot.Server.Helpers;
 
-/// <summary>Renders a completion summary without database or Telegram I/O.</summary>
+/// <summary>Renders a completion summary as Telegram HTML (parse mode Html) without database or Telegram I/O.</summary>
 public static class CompletionMessageFormatter
 {
     /// <summary>Максимум имён файлов или пунктов ошибки в одном сообщении; остальные схлопываются в «и ещё N».</summary>
@@ -63,44 +64,25 @@ public static class CompletionMessageFormatter
 
         var project = string.IsNullOrWhiteSpace(session.ProjectName) ? "—" : session.ProjectName.Trim();
         var commandText = commands.Count == 0 ? "—" : string.Join(", ", commands);
-        _ = summary.Append(commandText).Append('\n').Append(project);
+        _ = summary.Append(Encode(commandText)).Append('\n').Append(Encode(project));
 
+        // Полный путь в <code>: в Telegram на телефоне тап копирует, на десктопе клик копирует для вставки в проводник.
         var folders = session.Commands
-            .Select(command => SectionExportFolder(command, project))
-            .OfType<string>()
+            .Where(command => string.Equals(command.Status, Statuses.Done, StringComparison.Ordinal)
+                && !string.IsNullOrWhiteSpace(command.ExportFolder))
+            .Select(command => command.ExportFolder!.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(folder => $"📁 <code>{Encode(folder)}</code>")
             .ToList();
         if (folders.Count > 0)
         {
             AppendCappedLines(summary, folders);
         }
 
-        AppendCappedLines(summary, fileNames.Count == 0 ? ["—"] : fileNames);
+        AppendCappedLines(summary, fileNames.Count == 0 ? ["—"] : fileNames.ConvertAll(Encode));
     }
 
-    /// <summary>
-    /// Папка экспорта (её определяет Worker) — часть пути после имени проекта и до папки раздела включительно
-    /// (<c>01_PROJECT\{раздел}</c>); имя проекта не повторяем. Если проект в пути не найден — путь как есть.
-    /// </summary>
-    private static string? SectionExportFolder(SessionCommandInfo command, string project)
-    {
-        var folder = command.ExportFolder;
-        if (!string.Equals(command.Status, Statuses.Done, StringComparison.Ordinal)
-            || string.IsNullOrWhiteSpace(folder))
-        {
-            return null;
-        }
-
-        var segments = folder.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
-        var projectIndex = Array.FindLastIndex(segments, s => string.Equals(s, project, StringComparison.OrdinalIgnoreCase));
-        if (projectIndex < 0)
-        {
-            return folder;
-        }
-
-        var tail = segments.Skip(projectIndex + 1).Take(2).ToArray();
-        return tail.Length == 0 ? null : string.Join(Path.DirectorySeparatorChar, tail);
-    }
+    private static string Encode(string text) => WebUtility.HtmlEncode(text);
 
     private static void AppendNotes(StringBuilder summary, string title, List<SessionCommandInfo> commands)
     {
@@ -125,13 +107,13 @@ public static class CompletionMessageFormatter
                 fileName = command.FilePath;
             }
 
-            _ = summary.Append('\n').Append(fileName);
+            _ = summary.Append('\n').Append(Encode(fileName));
             if (showCommand && !string.IsNullOrWhiteSpace(command.CommandText))
             {
-                _ = summary.Append(" [").Append(command.CommandText).Append(']');
+                _ = summary.Append(" [").Append(Encode(command.CommandText)).Append(']');
             }
 
-            _ = summary.Append(": ").Append(FormatReason(command));
+            _ = summary.Append(": ").Append(Encode(FormatReason(command)));
         }
 
         if (commands.Count > MaxItemsInMessage)
@@ -214,7 +196,10 @@ public static class CompletionMessageFormatter
             return summary.ToString();
         }
 
-        return summary.ToString(0, MaxMessageLength - 1) + "…";
+        // Режем по границе строки, чтобы не разорвать <code>/&amp;-сущность.
+        var cut = summary.ToString(0, MaxMessageLength - 1);
+        var lastNewline = cut.LastIndexOf('\n');
+        return (lastNewline > 0 ? cut[..lastNewline] : cut) + "\n…";
     }
 
     private static string FormatDuration(int totalSeconds)

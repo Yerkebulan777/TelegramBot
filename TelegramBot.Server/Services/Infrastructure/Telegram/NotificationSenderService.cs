@@ -3,6 +3,7 @@ using Microsoft.Extensions.Options;
 using Npgsql;
 using Telegram.Bot.Exceptions;
 using Telegram.Bot.Types;
+using Telegram.Bot.Types.Enums;
 using TelegramBot.Core.Config;
 using TelegramBot.Core.Models;
 using TelegramBot.Data;
@@ -163,7 +164,7 @@ public sealed class NotificationSenderService(
             }
         }
 
-        var completionMessage = await telegramOutput.SendNotificationAsync(session.UserId, CompletionMessageFormatter.Format(session), cancellationToken);
+        var completionMessage = await telegramOutput.SendNotificationAsync(session.UserId, CompletionMessageFormatter.Format(session), cancellationToken, ParseMode.Html);
 
         logger.LogInformation("Completion accepted by Telegram: user={Username} ({UserId}), session={SessionId}, corr={CorrelationId}, project={Project}, done={Done}, failed={Failed}, total={Total}",
             session.Username ?? "(unnamed)", session.UserId, sessionId, correlationId, session.ProjectName, session.DoneFiles, session.FailedFiles, session.TotalFiles);
