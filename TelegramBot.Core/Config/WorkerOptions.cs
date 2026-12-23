@@ -13,6 +13,9 @@ public sealed class WorkerOptions
     /// </summary>
     public const string RevitTaskFileEnvironmentVariable = "REVITBIMFUSION_TASK_FILE";
 
+    /// <summary>То же для плагина ClashManager в Navisworks.</summary>
+    public const string ClashTaskFileEnvironmentVariable = "CLASHMANAGER_TASK_FILE";
+
     /// <summary>
     /// Максимальное время выполнения одной команды в минутах (по умолчанию 180 = 3 часа).
     /// Используется для timeout всего цикла выполнения (preparation + process start + wait),

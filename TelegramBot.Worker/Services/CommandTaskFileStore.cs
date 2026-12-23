@@ -61,7 +61,10 @@ public sealed class CommandTaskFileStore(
             CommandText = command.CommandText,
             FilePath = string.IsNullOrWhiteSpace(command.FilePath) ? string.Empty : Path.GetFullPath(command.FilePath),
             ResultFilePath = Path.GetFullPath(resultFilePath),
-            Options = new TaskFileOptions(),
+            Options = new TaskFileOptions
+            {
+                ModelNames = command.ModelPaths?.Split('\n').Select(path => Path.GetFileNameWithoutExtension(path)).ToArray(),
+            },
         };
 
         try

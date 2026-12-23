@@ -142,7 +142,7 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
         }
 
         // Fallback по exit code
-        if (process.ExitCode == 0 && !CommandTraits.RequiresRevit(cmd.CommandText))
+        if (process.ExitCode == 0 && !CommandTraits.RequiresResultFile(cmd.CommandText))
         {
             logger.LogWarning(
                 "Exit=0 no result file: id={Id}, corr={CorrelationId}, cmd={Cmd}, ms={ElapsedMs}",
@@ -151,11 +151,14 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
             return CommandResult.Success();
         }
 
-        var errorMessage = process.ExitCode == 0
-            ? "Revit exited without writing the required ResultFile"
-            : $"Process exited with code {ExitCodeFormatter.Format(process.ExitCode)}";
+        var requiresRevit = CommandTraits.RequiresRevit(cmd.CommandText);
+        var errorMessage = process.ExitCode != 0
+            ? $"Process exited with code {ExitCodeFormatter.Format(process.ExitCode)}"
+            : requiresRevit
+                ? "Revit exited without writing the required ResultFile"
+                : "Navisworks завершился без отчёта о результате.";
 
-        if (process.ExitCode < 0)
+        if (process.ExitCode < 0 && requiresRevit)
         {
             var processStartUtc = DateTime.UtcNow - sw.Elapsed;
             var journalEvidence = RevitJournalHelper.TryGetCrashEvidence(process.StartInfo.FileName, processStartUtc);
@@ -223,6 +226,7 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
 
     /// <summary>
     /// <c>outputFiles</c> — одна строка: для DWG папка, для PDF/NWC/IFC/DATA файл (берём его каталог).
+    /// CLASH пишет по отчёту в папку каждого шаблона; берём их общую папку.
     /// RESAVE ничего не экспортирует, поэтому его <c>outputFiles</c> игнорируется.
     /// </summary>
     private string? ResolveExportFolder(string commandText, string? outputFiles, string? rootPath)
@@ -234,9 +238,12 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
         }
 
         var path = outputFiles.Trim();
-        var folder = string.Equals(commandText, CommandCodes.Dwg, StringComparison.OrdinalIgnoreCase)
-            ? path
-            : Path.GetDirectoryName(path);
+        var folder = commandText.ToUpperInvariant() switch
+        {
+            CommandCodes.Dwg => path,
+            CommandCodes.Clash => Path.GetDirectoryName(Path.GetDirectoryName(path.Split('\n')[0])),
+            _ => Path.GetDirectoryName(path),
+        };
 
         if (folder is not null
             && !string.IsNullOrWhiteSpace(rootPath)
@@ -270,7 +277,11 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
                     cmd.CommandId, cmd.CorrelationId, warningMessage);
             }
 
-            return CommandResult.Success(warningMessage, exportFolder: ResolveExportFolder(cmd.CommandText, result.OutputFiles, cmd.RootPath));
+            return CommandResult.Success(
+                warningMessage,
+                exportFolder: ResolveExportFolder(cmd.CommandText, result.OutputFiles, cmd.RootPath),
+                outputFiles: cmd.CommandText == CommandCodes.Clash ? result.OutputFiles : null,
+                summaryMessage: result.SummaryMessage);
         }
 
         if (result.Status == ResultStatus.Cancelled)
@@ -348,6 +359,9 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
         public string? WarningMessage { get; }
         /// <summary>Папка экспорта (см. <c>ResolveExportFolder</c>); только при успехе.</summary>
         public string? ExportFolder { get; }
+        /// <summary>Отчёты Excel проверки коллизий, по одному пути в строке.</summary>
+        public string? OutputFiles { get; }
+        public string? SummaryMessage { get; }
         public int? ExitCode { get; }
 
         private CommandResult(
@@ -358,7 +372,9 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
             int? exitCode,
             FailureDisposition disposition,
             string? warningMessage = null,
-            string? exportFolder = null)
+            string? exportFolder = null,
+            string? outputFiles = null,
+            string? summaryMessage = null)
         {
             IsSuccess = isSuccess;
             IsFailure = isFailure;
@@ -368,14 +384,17 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
             Disposition = disposition;
             WarningMessage = warningMessage;
             ExportFolder = exportFolder;
+            OutputFiles = outputFiles;
+            SummaryMessage = summaryMessage;
         }
 
-        public static CommandResult Success(string? warningMessage = null, string? exportFolder = null)
+        public static CommandResult Success(
+            string? warningMessage = null, string? exportFolder = null, string? outputFiles = null, string? summaryMessage = null)
         {
             // Whitespace-only warnings are treated as absent — never persist them as ErrorMessage.
             warningMessage = string.IsNullOrWhiteSpace(warningMessage) ? null : warningMessage;
             exportFolder = string.IsNullOrWhiteSpace(exportFolder) ? null : exportFolder.Trim();
-            return new(true, false, false, null, null, FailureDisposition.Classify, warningMessage, exportFolder);
+            return new(true, false, false, null, null, FailureDisposition.Classify, warningMessage, exportFolder, outputFiles, summaryMessage);
         }
 
         public static CommandResult Failure(

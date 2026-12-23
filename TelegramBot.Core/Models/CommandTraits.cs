@@ -17,6 +17,10 @@ public static class CommandTraits
 
     public static bool RequiresRevit(string commandCode) => RevitCommands.Contains(commandCode);
 
+    /// <summary>Плагин обязан ответить ResultFile: код выхода 0 без него — сбой, а не успех.</summary>
+    public static bool RequiresResultFile(string commandCode) =>
+        RequiresRevit(commandCode) || string.Equals(commandCode, CommandCodes.Clash, StringComparison.OrdinalIgnoreCase);
+
     public static ProcessLaunchGateKind GetLaunchGate(string commandCode) =>
         RequiresRevit(commandCode) ? ProcessLaunchGateKind.Revit
         : string.Equals(commandCode, CommandCodes.MergeDwg, StringComparison.OrdinalIgnoreCase)
@@ -27,7 +31,7 @@ public static class CommandTraits
     {
         CommandCodes.Pdf or CommandCodes.Dwg => CommandPriorities.Critical,
         CommandCodes.Nwc => CommandPriorities.High,
-        CommandCodes.Ifc or CommandCodes.Resave => CommandPriorities.Medium,
+        CommandCodes.Ifc or CommandCodes.Resave or CommandCodes.Clash => CommandPriorities.Medium,
         CommandCodes.Data or CommandCodes.Vrpack => CommandPriorities.Low,
         _ => CommandPriorities.Default,
     };

@@ -25,7 +25,8 @@ public sealed class CommandOutcome(
         if (commandResult.IsSuccess)
         {
             return await CompleteCommandAsync(
-                cmd, Statuses.Done, errorMessage: commandResult.WarningMessage, exportFolder: commandResult.ExportFolder);
+                cmd, Statuses.Done, errorMessage: commandResult.WarningMessage, exportFolder: commandResult.ExportFolder,
+                outputFiles: commandResult.OutputFiles, summaryMessage: commandResult.SummaryMessage);
         }
 
         if (commandResult.IsCancelled)
@@ -129,10 +130,12 @@ public sealed class CommandOutcome(
     }
 
     internal async Task<bool> CompleteCommandAsync(
-        PendingCommand command, string status, string? errorMessage = null, string? exportFolder = null, bool isUpToDate = false)
+        PendingCommand command, string status, string? errorMessage = null, string? exportFolder = null, bool isUpToDate = false,
+        string? outputFiles = null, string? summaryMessage = null)
     {
         var (written, notified) = await commandDataService.CompleteCommandAndNotifyAsync(
-            command, status, errorMessage: errorMessage, exportFolder: exportFolder, isUpToDate: isUpToDate);
+            command, status, errorMessage: errorMessage, exportFolder: exportFolder, isUpToDate: isUpToDate,
+            outputFiles: outputFiles, summaryMessage: summaryMessage);
         if (written)
         {
             logger.LogDebug(

@@ -50,6 +50,21 @@ public sealed class CommandPreparer(
             return Task.FromResult(CommandPreparationResult.Failed($"File validation failed for path: {cmd.FilePath}"));
         }
 
+        if (cmd.CommandText == CommandCodes.Clash)
+        {
+            // Без списка моделей плагин проверил бы весь проект.
+            if (string.IsNullOrWhiteSpace(cmd.ModelPaths))
+            {
+                return Task.FromResult(CommandPreparationResult.Failed("Не выбрано ни одной модели."));
+            }
+
+            if (cmd.HasFailedNwc)
+            {
+                return Task.FromResult(CommandPreparationResult.Failed(
+                    "Выгрузка NWC не выполнена, проверка коллизий не запускалась."));
+            }
+        }
+
         if (usesMergeDwg)
         {
             var mergeResult = mergeDwgPreparer.Prepare(cmd, commandCfg);
@@ -144,7 +159,11 @@ public sealed class CommandPreparer(
             return false;
         }
 
-        if (!File.Exists(cmd.FilePath))
+        // FilePath у CLASH — папка проекта, у остальных команд — файл RVT.
+        var exists = cmd.CommandText == CommandCodes.Clash
+            ? Directory.Exists(Path.Combine(cmd.FilePath, _fileSystemOptions.ProjectDirectoryName))
+            : File.Exists(cmd.FilePath);
+        if (!exists)
         {
             logger.LogWarning("Validation: file not found '{File}' ({Cmd}, {Id})",
                 cmd.FilePath, cmd.CommandText, cmd.CommandId);
@@ -272,6 +291,10 @@ public sealed class CommandPreparer(
         if (isRevitCommand)
         {
             startInfo.Environment[WorkerOptions.RevitTaskFileEnvironmentVariable] = Path.GetFullPath(taskFilePath!);
+        }
+        else if (cmd.CommandText == CommandCodes.Clash)
+        {
+            startInfo.Environment[WorkerOptions.ClashTaskFileEnvironmentVariable] = Path.GetFullPath(taskFilePath!);
         }
 
         return startInfo;

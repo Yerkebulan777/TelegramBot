@@ -185,7 +185,10 @@ public sealed class SlashCommandService(
             username, userId, submission.Commands.Count, selectedFiles.Count);
 
         var commandNames = submission.Commands.Select(GetCommandDisplayName).ToArray();
-        var projectName = GetModelLocation(selectedFiles[0], _fileSystemOptions.ProjectDirectoryName).Project;
+        var projectPath = GetModelLocation(selectedFiles[0], _fileSystemOptions.ProjectDirectoryName).ProjectPath;
+        var projectName = GetSafePathName(projectPath);
+        // У CLASH актуальными бывают NWC, поэтому команду показываем рядом с файлом.
+        var showUpToDateCommand = submission.Commands.Count > 1 || submission.Commands.Contains(CommandCodes.Clash);
 
         using var typingCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var typingTask = TypingLoopAsync(userId, typingCts.Token);
@@ -193,7 +196,7 @@ public sealed class SlashCommandService(
         try
         {
             var submissionResult = await commandSubmissionService.SubmitSelectionAsync(
-                userId, username, submission, session.RootPath, projectName, cancellationToken);
+                userId, username, submission, session.RootPath, projectPath, projectName, cancellationToken);
             switch (submissionResult)
             {
                 case CommandSubmissionService.SelectionResult.NoFilesFound:
@@ -234,7 +237,7 @@ public sealed class SlashCommandService(
                             logger.LogWarning("Job blocked: {Username} ({UserId}), reason=all_dup_cmds", username, userId);
                             var message = JobMessageFormatter.ClampForTelegram(
                                 JobMessageFormatter.BuildConflictsMessage(created.SkippedPairs)
-                                + JobMessageFormatter.BuildUpToDateMessage(submitted.UpToDateExports, submission.Commands.Count > 1)
+                                + JobMessageFormatter.BuildUpToDateMessage(submitted.UpToDateExports, showUpToDateCommand)
                                 + JobMessageFormatter.BuildMissingFilesMessage(submitted.MissingFiles));
                             await CancelSelectionAsync(userId, session, cancellationToken, message);
                             return;
@@ -247,7 +250,7 @@ public sealed class SlashCommandService(
                         var queuedMessage = JobMessageFormatter.ClampForTelegram(
                             JobMessageFormatter.BuildJobQueuedMessage(
                                 queuedCommandNames, projectName, queuedSectionNames, submitted.QueuedFiles, skippedPairs)
-                            + JobMessageFormatter.BuildUpToDateMessage(submitted.UpToDateExports, submission.Commands.Count > 1)
+                            + JobMessageFormatter.BuildUpToDateMessage(submitted.UpToDateExports, showUpToDateCommand)
                             + JobMessageFormatter.BuildMissingFilesMessage(submitted.MissingFiles));
 
                         logger.LogInformation(
@@ -713,7 +716,7 @@ public sealed class SlashCommandService(
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-    private static (string Project, string? Section) GetModelLocation(string filePath, string projectDirectoryName)
+    private static (string ProjectPath, string? Section) GetModelLocation(string filePath, string projectDirectoryName)
     {
         string? child = null;
         for (var dir = Path.GetDirectoryName(filePath); !string.IsNullOrEmpty(dir); dir = Path.GetDirectoryName(dir))
@@ -721,13 +724,13 @@ public sealed class SlashCommandService(
             if (string.Equals(Path.GetFileName(dir), projectDirectoryName, StringComparison.OrdinalIgnoreCase))
             {
                 var project = Path.GetDirectoryName(dir) ?? dir;
-                return (GetSafePathName(project), child is null ? null : GetSafePathName(child));
+                return (project, child is null ? null : GetSafePathName(child));
             }
 
             child = dir;
         }
 
-        return (GetSafePathName(filePath), null);
+        return (filePath, null);
     }
 
     private static string GetSafePathName(string path)

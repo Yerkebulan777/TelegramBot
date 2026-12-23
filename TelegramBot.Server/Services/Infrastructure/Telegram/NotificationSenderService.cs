@@ -5,6 +5,7 @@ using Telegram.Bot.Exceptions;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 using TelegramBot.Core.Config;
+using TelegramBot.Core.Helpers;
 using TelegramBot.Core.Models;
 using TelegramBot.Data;
 using TelegramBot.Data.Models;
@@ -22,6 +23,7 @@ public sealed class NotificationSenderService(
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan ReportTimeout = TimeSpan.FromSeconds(60);
     private DateTime _nextReconciliationAt;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -84,12 +86,17 @@ public sealed class NotificationSenderService(
     private async Task SendAsync(NotificationOutboxItem item, CancellationToken cancellationToken)
     {
         Message sent;
+        SessionCompletionSummary? session = null;
         try
         {
             using var sendTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             sendTimeout.CancelAfter(TimeSpan.FromSeconds(30));
-            sent = item.EventType == NotificationOutboxDataService.SessionCompletedEvent
-                ? await SendCompletionNotificationAsync(item.SessionId, item.CorrelationId, sendTimeout.Token)
+            if (item.EventType == NotificationOutboxDataService.SessionCompletedEvent)
+            {
+                session = await sessionDataService.GetSessionCompletionSummaryAsync(item.SessionId);
+            }
+            sent = session is not null
+                ? await SendCompletionNotificationAsync(session, item.SessionId, item.CorrelationId, sendTimeout.Token)
                 : await telegramOutput.SendNotificationAsync(item.UserId, "⚙️ Задание запущено", sendTimeout.Token);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -128,7 +135,7 @@ public sealed class NotificationSenderService(
                 await notificationOutboxDataService.MarkSentAsync(item, sent.Chat.Id, sent.MessageId, sent.Date, deleteAfter, cancellationToken);
                 logger.LogInformation("Notification delivered: outboxId={OutboxId}, session={SessionId}, event={EventType}, message={MessageId}",
                     item.OutboxId, item.SessionId, item.EventType, sent.MessageId);
-                return;
+                break;
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
                 ex is NpgsqlException { IsTransient: true } or TimeoutException or OperationCanceledException)
@@ -144,11 +151,55 @@ public sealed class NotificationSenderService(
                 await Task.Delay(PollInterval, cancellationToken);
             }
         }
+
+        if (session is not null)
+        {
+            await SendReportsAsync(session, item.SessionId, cancellationToken);
+        }
     }
 
-    private async Task<Message> SendCompletionNotificationAsync(int sessionId, string correlationId, CancellationToken cancellationToken)
+    /// <summary>
+    /// Отчёты Excel проверки коллизий. Уходят после подтверждения сообщения: их сбой не должен повторять итог,
+    /// а путь к папке отчётов в нём уже есть.
+    /// </summary>
+    private async Task SendReportsAsync(SessionCompletionSummary session, int sessionId, CancellationToken cancellationToken)
     {
-        var session = await sessionDataService.GetSessionCompletionSummaryAsync(sessionId);
+        foreach (var command in session.Commands)
+        {
+            foreach (var path in command.OutputFiles?.Split('\n') ?? [])
+            {
+                try
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    timeout.CancelAfter(ReportTimeout);
+                    var content = await FileExistence.RunWithinAsync(
+                        () => ReadReport(command.RootPath, path), ReportTimeout, fallbackOnTimeout: null, timeout.Token);
+                    // Имя файла у отчётов одинаковое, различает их папка шаблона.
+                    var fileName = $"{Path.GetFileName(Path.GetDirectoryName(path))} {Path.GetFileName(path)}";
+                    if (content is null
+                        || await telegramOutput.SendDocumentAsync(session.UserId, content, fileName, timeout.Token) is null)
+                    {
+                        logger.LogWarning("Clash report not delivered: session={SessionId}, path={Path}", sessionId, path);
+                    }
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    logger.LogWarning(ex, "Clash report not delivered: session={SessionId}, path={Path}", sessionId, path);
+                }
+            }
+        }
+    }
+
+    // Путь пришёл из ResultFile плагина: отправляем только отчёт из папки проектов.
+    private static byte[]? ReadReport(string? rootPath, string path) =>
+        path.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase)
+        && FileSystemOptions.IsPathWithinRoot(rootPath ?? string.Empty, path)
+            ? File.ReadAllBytes(path)
+            : null;
+
+    private async Task<Message> SendCompletionNotificationAsync(
+        SessionCompletionSummary session, int sessionId, string correlationId, CancellationToken cancellationToken)
+    {
         var failed = session.Failed;
         // Сводка failed-команд для трассировки: дошли ли причины из БД до уведомления.
         var failedWithMsg = failed.Count(static command => !string.IsNullOrWhiteSpace(command.ErrorMessage));

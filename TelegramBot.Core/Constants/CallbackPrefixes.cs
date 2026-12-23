@@ -33,6 +33,9 @@ public static class CallbackPrefixes
     /// <summary>Сборка общего DWG через AutoCAD (MERGEDWG_BATCH) по папке экспорта выбранного RVT.</summary>
     public const string MergeDwg = "MERGEDWG:";
 
+    /// <summary>Проверка коллизий в Navisworks по выбранным моделям.</summary>
+    public const string Clash = "CLASH:";
+
     /// <summary>Очистка проекта: без аргумента — список проектов, с токеном проекта — предпросмотр.</summary>
     public const string Cleanup = "CLEANUP:";
 

@@ -38,6 +38,10 @@ public static class CompletionMessageFormatter
 
         var duration = session.DurationSeconds is > 0 ? $" ({FormatDuration(session.DurationSeconds.Value)})" : "";
         _ = summary.Append('\n').Append(StatusLine(failed.Count > 0, warned.Count > 0)).Append(duration);
+        foreach (var command in session.Commands.Where(command => !string.IsNullOrWhiteSpace(command.SummaryMessage)))
+        {
+            _ = summary.Append('\n').Append(Encode(command.SummaryMessage!));
+        }
         AppendCommandSection(summary, "Ошибка:", failed, hasMultipleCommands, includeReason: true);
         AppendCommandSection(summary, "Предупреждение:", warned, hasMultipleCommands, includeReason: true);
         if (upToDate.Count > 0)
@@ -76,10 +80,13 @@ public static class CompletionMessageFormatter
                 commands.Add(command.CommandText);
             }
 
-            var fileName = Path.GetFileName(command.FilePath);
-            if (!string.IsNullOrWhiteSpace(fileName) && fileSeen.Add(fileName))
+            foreach (var path in command.ModelPaths?.Split('\n') ?? [command.FilePath])
             {
-                fileNames.Add(fileName);
+                var fileName = Path.GetFileName(path);
+                if (!string.IsNullOrWhiteSpace(fileName) && fileSeen.Add(fileName))
+                {
+                    fileNames.Add(fileName);
+                }
             }
         }
 

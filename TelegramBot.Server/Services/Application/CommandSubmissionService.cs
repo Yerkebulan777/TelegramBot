@@ -44,7 +44,7 @@ public sealed class CommandSubmissionService(
 
     internal async Task<SelectionResult> SubmitSelectionAsync(
         long userId, string username, SelectionFlow.JobSubmission selection, string rootPath,
-        string projectName, CancellationToken cancellationToken)
+        string projectPath, string projectName, CancellationToken cancellationToken)
     {
         var existing = await FileExistence.ExistingPathsWithWriteTimesUtcAsync(
             selection.Files, FreshnessCheckTimeout, cancellationToken);
@@ -57,7 +57,12 @@ public sealed class CommandSubmissionService(
         var existingFilePaths = uniqueExisting.Select(item => item.Path).ToArray();
         var writeTimesByFile = uniqueExisting.ToDictionary(
             item => item.Path, item => item.LastWriteTimeUtc, StringComparer.Ordinal);
-        var commands = selection.Commands.Distinct(StringComparer.Ordinal).ToArray();
+        // CLASH сначала обновляет NWC выбранных файлов: как обычный экспорт, свежие пропускаются.
+        var hasClash = selection.Commands.Contains(CommandCodes.Clash);
+        var commands = selection.Commands
+            .Select(command => command == CommandCodes.Clash ? CommandCodes.Nwc : command)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
         var candidatePairs = commands
             .SelectMany(command => existingFilePaths.Select(
                 filePath => new CommandQueueItem(command, filePath, CommandTraits.GetPriority(command))))
@@ -93,6 +98,12 @@ public sealed class CommandSubmissionService(
             }
         }
 
+        if (hasClash)
+        {
+            stalePairs.Add(new CommandQueueItem(
+                CommandCodes.Clash, projectPath, CommandTraits.GetPriority(CommandCodes.Clash), string.Join('\n', existingFilePaths)));
+        }
+
         var existingSet = existingFilePaths.ToHashSet(StringComparer.Ordinal);
         var missingFiles = selection.Files.Where(file => !existingSet.Contains(file)).ToArray();
         if (stalePairs.Count == 0)
@@ -111,7 +122,10 @@ public sealed class CommandSubmissionService(
                 .Where(pair => !skipped.Contains((pair.CommandText, pair.FilePath)))
                 .ToArray();
             queuedCommands = queuedPairs.Select(pair => pair.CommandText).Distinct(StringComparer.Ordinal).ToArray();
-            queuedFiles = queuedPairs.Select(pair => pair.FilePath).Distinct(StringComparer.Ordinal).ToArray();
+            queuedFiles = queuedPairs
+                .SelectMany(pair => pair.ModelPaths?.Split('\n') ?? [pair.FilePath])
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
         }
 
         var requestedFileCount = stalePairs.Select(pair => pair.FilePath).Distinct(StringComparer.Ordinal).Count();
@@ -140,7 +154,9 @@ public sealed class CommandSubmissionService(
         }
 
         var pairs = sources
-            .Select(source => new CommandQueueItem(source.CommandText, source.FilePath, source.Priority))
+            .SelectMany(source => (source.ModelPaths?.Split('\n') ?? [])
+                .Select(path => new CommandQueueItem(CommandCodes.Nwc, path, CommandTraits.GetPriority(CommandCodes.Nwc)))
+                .Append(new CommandQueueItem(source.CommandText, source.FilePath, source.Priority, source.ModelPaths)))
             .ToArray();
         var (session, correlationId) = await QueueAsync(userId, username, first.RootPath, first.ProjectName, pairs);
         return new RerunResult.Attempted(session, first.SourceCommandId, correlationId);
