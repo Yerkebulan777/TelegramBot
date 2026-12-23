@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using TelegramBot.Core.Constants;
 
 namespace TelegramBot.Core.Models;
@@ -7,14 +8,20 @@ namespace TelegramBot.Core.Models;
 /// </summary>
 public static class CommandTraits
 {
-    public static bool RequiresRevit(string commandCode) => commandCode.ToUpperInvariant() is
-        CommandCodes.Pdf or CommandCodes.Dwg or CommandCodes.Nwc or CommandCodes.Data or CommandCodes.Ifc
-        or CommandCodes.Vrpack or CommandCodes.Resave;
+    // FrozenSet: lookup без аллокации ToUpperInvariant на каждый вызов.
+    private static readonly FrozenSet<string> RevitCommands = new[]
+    {
+        CommandCodes.Pdf, CommandCodes.Dwg, CommandCodes.Nwc, CommandCodes.Data, CommandCodes.Ifc,
+        CommandCodes.Vrpack, CommandCodes.Resave,
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    public static bool RequiresRevit(string commandCode) => RevitCommands.Contains(commandCode);
 
     public static ProcessLaunchGateKind GetLaunchGate(string commandCode) =>
         RequiresRevit(commandCode) ? ProcessLaunchGateKind.Revit
-        : commandCode.ToUpperInvariant() is CommandCodes.MergeDwg ? ProcessLaunchGateKind.AutoCad
-        : ProcessLaunchGateKind.None;
+        : string.Equals(commandCode, CommandCodes.MergeDwg, StringComparison.OrdinalIgnoreCase)
+            ? ProcessLaunchGateKind.AutoCad
+            : ProcessLaunchGateKind.None;
 
     public static int GetPriority(string commandCode) => commandCode.ToUpperInvariant() switch
     {

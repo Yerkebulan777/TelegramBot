@@ -33,7 +33,6 @@ public sealed class ProcessRunner(
 
     private readonly ConcurrentDictionary<int, TrackedCommand> _tracked = new();
     private const int PerProcessKillTimeoutSeconds = 10;
-    private const int StreamDrainTimeoutMs = 10_000;
     private const int ShutdownLeaseRetryDelaySeconds = 15;
 
     /// <summary>Снимок запущенных процессов для health-мониторинга и shutdown kill.</summary>
@@ -178,7 +177,7 @@ public sealed class ProcessRunner(
                 try
                 {
                     process.Kill(entireProcessTree: true);
-                    _ = process.WaitForExit(5000);
+                    await ProcessKillHelper.KillAsync(process, TimeSpan.FromSeconds(PerProcessKillTimeoutSeconds), logger, cmd.CommandId);
                 }
                 catch (Exception killEx)
                 {
@@ -221,8 +220,8 @@ public sealed class ProcessRunner(
 
         try
         {
+            // WaitForExitAsync ждёт EOF обоих redirected-потоков — отдельный drain не нужен.
             await process.WaitForExitAsync(ct);
-            await DrainRedirectedOutputAsync(cmd, process);
         }
         finally
         {
@@ -281,37 +280,6 @@ public sealed class ProcessRunner(
 
         return await commandOutcome.CompleteCommandAsync(cmd, Statuses.Failed,
             errorMessage: $"Process timed out after {_workerOptions.ProcessTimeoutMinutes} min");
-    }
-
-    /// <summary>
-    /// Sync WaitForExit после WaitForExitAsync дочитывает redirected stdout/stderr.
-    /// Без timeout дочерние процессы могут держать pipe бесконечно.
-    /// </summary>
-    private async Task DrainRedirectedOutputAsync(PendingCommand cmd, Process process)
-    {
-        if (process.WaitForExit(StreamDrainTimeoutMs))
-        {
-            return;
-        }
-
-        logger.LogWarning(
-            "Process output drain timed out: id={CommandId}, pid={Pid}",
-            cmd.CommandId, process.Id);
-        var killed = await ProcessKillHelper.KillAsync(
-            process,
-            TimeSpan.FromSeconds(PerProcessKillTimeoutSeconds),
-            logger,
-            cmd.CommandId);
-        if (!killed)
-        {
-            logger.LogError("Process output drain kill failed: id={CommandId}, pid={Pid}", cmd.CommandId, process.Id);
-        }
-        if (!process.WaitForExit(StreamDrainTimeoutMs))
-        {
-            logger.LogWarning(
-                "Process output drain still blocked after kill: id={CommandId}",
-                cmd.CommandId);
-        }
     }
 
     /// <summary>Убивает tracked-процесс команды (диалоги, которые DialogDismisser не закрыл).</summary>

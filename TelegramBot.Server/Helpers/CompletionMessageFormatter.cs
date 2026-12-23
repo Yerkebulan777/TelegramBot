@@ -19,9 +19,9 @@ public static class CompletionMessageFormatter
 
     public static string Format(SessionCompletionSummary session)
     {
-        var failed = session.Failed.ToList();
-        var warned = session.Warned.ToList();
-        var upToDate = session.UpToDate.ToList();
+        var failed = session.Failed;
+        var warned = session.Warned;
+        var upToDate = session.UpToDate;
         var summary = new StringBuilder();
         var (fileCount, hasMultipleCommands) = AppendJobLines(summary, session);
 
@@ -180,7 +180,16 @@ public static class CompletionMessageFormatter
             return "Исполнитель не сообщил причину. Обратитесь к администратору с этим заданием.";
         }
 
-        // Сокращаем пути до обрезки текста, чтобы длинный UNC-путь не скрывал причину.
+        // Стек/детали обычно идут с переноса — отрезаем первую строку ДО Replace-цепочек,
+        // чтобы длинный хвост стека не переписывался каждым проходом.
+        errorMessage = errorMessage.Trim();
+        var newline = errorMessage.IndexOfAny(['\r', '\n']);
+        if (newline >= 0)
+        {
+            errorMessage = errorMessage[..newline];
+        }
+
+        // Сокращаем пути, чтобы длинный UNC-путь не скрыл причину.
         if (!string.IsNullOrWhiteSpace(command.FilePath))
         {
             var replacement = Path.GetFileName(command.FilePath);
@@ -200,7 +209,7 @@ public static class CompletionMessageFormatter
                 .Replace(root.Replace('\\', '/') + "/", "", StringComparison.OrdinalIgnoreCase);
         }
 
-        errorMessage = errorMessage.Trim()
+        errorMessage = errorMessage
             .Replace("File validation failed for path:", "Файл не прошёл проверку пути, доступности или формата:", StringComparison.OrdinalIgnoreCase)
             .Replace("Process timed out after", "Превышено время выполнения:", StringComparison.OrdinalIgnoreCase)
             .Replace("Process exited with code", "Программа завершилась с ошибкой. Код:", StringComparison.OrdinalIgnoreCase)
@@ -210,17 +219,9 @@ public static class CompletionMessageFormatter
             .Replace("Plugin reported cancellation", "Плагин сообщил об отмене выполнения.", StringComparison.OrdinalIgnoreCase)
             .Replace("Unknown command type:", "Неизвестная команда:", StringComparison.OrdinalIgnoreCase);
 
-        // Стек/детали обычно идут с переноса — пользователю нужна только первая строка (суть ошибки).
-        var firstLine = errorMessage.AsSpan();
-        var newline = firstLine.IndexOfAny('\r', '\n');
-        if (newline >= 0)
-        {
-            firstLine = firstLine[..newline];
-        }
-
-        return firstLine.Length > MaxReasonLength
-            ? $"{firstLine[..MaxReasonLength]}…"
-            : firstLine.ToString();
+        return errorMessage.Length > MaxReasonLength
+            ? $"{errorMessage.AsSpan(0, MaxReasonLength)}…"
+            : errorMessage;
     }
 
     /// <summary>Гарантирует, что сообщение не превысит лимит Telegram — иначе SendAsync выбросит исключение.</summary>

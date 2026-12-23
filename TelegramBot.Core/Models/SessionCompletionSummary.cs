@@ -14,19 +14,20 @@ public sealed class SessionCompletionSummary
     public int? DurationSeconds { get; set; }
     public List<SessionCommandInfo> Commands { get; set; } = [];
 
-    public IEnumerable<SessionCommandInfo> Failed =>
-        Commands.Where(command => string.Equals(command.Status, Statuses.Failed, StringComparison.Ordinal));
+    /// <summary>Материализованный список: каждое обращение — один проход, без отложенного Where-запроса.</summary>
+    public List<SessionCommandInfo> Failed =>
+        Commands.FindAll(static command => string.Equals(command.Status, Statuses.Failed, StringComparison.Ordinal));
 
     /// <summary>
     /// Done-строки с <see cref="SessionCommandInfo.ErrorMessage"/> — warning плагина, не сбой.
     /// </summary>
-    public IEnumerable<SessionCommandInfo> Warned =>
-        Commands.Where(command => string.Equals(command.Status, Statuses.Done, StringComparison.Ordinal)
+    public List<SessionCommandInfo> Warned =>
+        Commands.FindAll(static command => string.Equals(command.Status, Statuses.Done, StringComparison.Ordinal)
             && !string.IsNullOrWhiteSpace(command.ErrorMessage));
 
     /// <summary>Done-строки, завершённые без запуска Revit: выходные файлы уже были актуальны.</summary>
-    public IEnumerable<SessionCommandInfo> UpToDate =>
-        Commands.Where(command => string.Equals(command.Status, Statuses.Done, StringComparison.Ordinal)
+    public List<SessionCommandInfo> UpToDate =>
+        Commands.FindAll(static command => string.Equals(command.Status, Statuses.Done, StringComparison.Ordinal)
             && command.IsUpToDate);
 }
 

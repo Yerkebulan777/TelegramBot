@@ -75,7 +75,8 @@ public sealed class FileSelectionHandler(
         }
         else
         {
-            var newPath = fileBrowser.ResolveSelectionPath(session.RootPath, flow.CurrentPath, context.ParsedCallback.Argument);
+            var newPath = (await fileBrowser.ResolveSelectionPathAsync(
+                session.RootPath, flow.CurrentPath, context.ParsedCallback.Argument, cancellationToken)).Path;
             if (newPath == null || !ValidatePathWithinRoot(session.RootPath, newPath, "folder navigation", context))
             {
                 await outputService.AnswerCallbackAsync(context, "⚠ Недопустимый путь.");
@@ -113,11 +114,11 @@ public sealed class FileSelectionHandler(
         {
             if (sectionsLevel)
             {
-                flow.AddSections(FileSystemBrowser.GetSectionFolders(path));
+                flow.AddSections(await FileSystemBrowser.GetSectionFoldersAsync(path, cancellationToken));
             }
             else
             {
-                flow.AddFiles(fileBrowser.GetSelectableFiles(path));
+                flow.AddFiles(await fileBrowser.GetSelectableFilesAsync(path, cancellationToken));
             }
         }
 
@@ -130,8 +131,8 @@ public sealed class FileSelectionHandler(
         var flow = session.Selection;
         session.FileSelectionMessageId = context.MessageId;
 
-        var filePath = fileBrowser.ResolveSelectionPath(
-            session.RootPath, flow.CurrentPath, context.ParsedCallback.Argument, out var fileCandidates);
+        var (filePath, fileCandidates) = await fileBrowser.ResolveSelectionPathAsync(
+            session.RootPath, flow.CurrentPath, context.ParsedCallback.Argument, cancellationToken);
         if (string.IsNullOrEmpty(filePath))
         {
             await outputService.AnswerCallbackAsync(context, "⚠ Файл не найден.");

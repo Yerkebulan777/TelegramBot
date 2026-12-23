@@ -1,3 +1,4 @@
+using System.Text;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.ReplyMarkups;
 using TelegramBot.Core.Constants;
@@ -66,16 +67,16 @@ public sealed class SessionsListRenderer(
         var header = $"{statusIcon} {projectName}\n  📅 {sessionStatus.CreatedAt:dd.MM.yyyy · HH:mm}";
 
         var commandLines = sessionCommands
-            .GroupBy(c => c.Command)
-            .OrderBy(g => g.Key)
+            .GroupBy(static c => c.Command)
+            .OrderBy(static g => g.Key, StringComparer.Ordinal)
             .Select(group =>
             {
                 var totalInGroup = group.Count();
-                var doneInGroup = group.Count(c => c.Status == Statuses.Done);
-                var failedInGroup = group.Count(c => c.Status == Statuses.Failed);
-                var warnedInGroup = group.Count(c => c.Status == Statuses.Done && !string.IsNullOrWhiteSpace(c.ErrorMessage));
-                var processingInGroup = group.Count(c => c.Status == Statuses.Processing);
-                var upToDateInGroup = group.Count(c => c.Status == Statuses.Done && c.IsUpToDate);
+                var doneInGroup = group.Count(static c => c.Status == Statuses.Done);
+                var failedInGroup = group.Count(static c => c.Status == Statuses.Failed);
+                var warnedInGroup = group.Count(static c => c.Status == Statuses.Done && !string.IsNullOrWhiteSpace(c.ErrorMessage));
+                var processingInGroup = group.Count(static c => c.Status == Statuses.Processing);
+                var upToDateInGroup = group.Count(static c => c.Status == Statuses.Done && c.IsUpToDate);
                 var filesLabel = totalInGroup == 1 ? "файл" : "файлов";
 
                 var groupStatusIcon = "⏳";
@@ -108,7 +109,8 @@ public sealed class SessionsListRenderer(
 
         var commandsText = string.Join("\n", commandLines);
 
-        var text = $"{header}\n━━━━━━━━━━━━━━━━━━━━\n{commandsText}";
+        // StringBuilder вместо += : нет квадратичного пересоздания строки по каждому файлу.
+        var text = new StringBuilder($"{header}\n━━━━━━━━━━━━━━━━━━━━\n{commandsText}");
         foreach (var command in sessionCommands.Where(c => c.Status == Statuses.Failed
                      || !string.IsNullOrWhiteSpace(c.ErrorMessage)))
         {
@@ -125,12 +127,12 @@ public sealed class SessionsListRenderer(
             var line = $"\n{label} · {command.Command} · {file}: {reason}";
             if (text.Length + line.Length > 3500)
             {
-                text += "\n… Подробности — по кнопке файла.";
-                break;
+                _ = text.Append("\n… Подробности — по кнопке файла.");
+                return text.ToString();
             }
-            text += line;
+            _ = text.Append(line);
         }
 
-        return text;
+        return text.ToString();
     }
 }

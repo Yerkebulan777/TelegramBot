@@ -7,7 +7,7 @@ using TelegramBot.Server.Services.Infrastructure.FileSystem;
 
 namespace TelegramBot.Server.Services.Infrastructure.Telegram;
 
-public class KeyboardBuilder(FileSystemBrowser fileNavigationService)
+public sealed class KeyboardBuilder(FileSystemBrowser fileNavigationService)
 {
     /// <summary>
     /// Размер страницы списка файлов внутри сессии.
@@ -16,10 +16,8 @@ public class KeyboardBuilder(FileSystemBrowser fileNavigationService)
     public const int SessionsPageSize = 15;
     private const int MaxListButtonTextLength = 64;
 
-    public InlineKeyboardMarkup GetSelectionKeyboard(UserSession session)
-    {
-        return fileNavigationService.GetSectionsView(session, session.Selection.CurrentPath);
-    }
+    public Task<InlineKeyboardMarkup> GetSelectionKeyboardAsync(UserSession session, CancellationToken cancellationToken = default) =>
+        fileNavigationService.GetSectionsViewAsync(session, session.Selection.CurrentPath, cancellationToken);
 
     public InlineKeyboardMarkup GetCommandKeyboard(CommandGroup group, UserSession session)
     {
@@ -104,9 +102,9 @@ public class KeyboardBuilder(FileSystemBrowser fileNavigationService)
         var tabRow = new List<InlineKeyboardButton>();
 
         var uniqueCommands = sessionCommands
-            .Select(c => c.Command)
+            .Select(static c => c.Command)
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(c => c)
+            .OrderBy(static c => c, StringComparer.Ordinal)
             .ToList();
 
         foreach (var cmdType in uniqueCommands)

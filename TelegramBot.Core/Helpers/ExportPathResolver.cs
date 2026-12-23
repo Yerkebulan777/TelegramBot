@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using TelegramBot.Core.Constants;
 
 namespace TelegramBot.Core.Helpers;
@@ -20,15 +21,16 @@ public static class ExportPathResolver
         "_BIM"
     ];
 
-    private static readonly Dictionary<string, string> ExportFolderNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        [CommandCodes.Pdf] = "03_PDF",
-        [CommandCodes.Dwg] = DwgExportPathResolver.DwgExportFolderName,
-        [CommandCodes.Nwc] = "05_NWC",
-        [CommandCodes.Ifc] = "07_IFC",
-        [CommandCodes.Data] = "08_DATA",
-        [CommandCodes.Vrpack] = "10_VRPACK",
-    };
+    private static readonly FrozenDictionary<string, string> ExportFolderNames =
+        new Dictionary<string, string>
+        {
+            [CommandCodes.Pdf] = "03_PDF",
+            [CommandCodes.Dwg] = DwgExportPathResolver.DwgExportFolderName,
+            [CommandCodes.Nwc] = "05_NWC",
+            [CommandCodes.Ifc] = "07_IFC",
+            [CommandCodes.Data] = "08_DATA",
+            [CommandCodes.Vrpack] = "10_VRPACK",
+        }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     public static bool TryGetExportFolderName(string? commandText, out string folderName)
     {

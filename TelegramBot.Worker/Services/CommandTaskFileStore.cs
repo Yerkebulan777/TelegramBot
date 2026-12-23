@@ -206,6 +206,7 @@ public sealed class CommandTaskFileStore(
             return "unknown";
         }
 
+        // string.ReplaceAny в этом TFM нет (только Span-вариант) — остаётся цикл по запрещённым символам.
         foreach (var invalidChar in Path.GetInvalidFileNameChars())
         {
             name = name.Replace(invalidChar, '_');

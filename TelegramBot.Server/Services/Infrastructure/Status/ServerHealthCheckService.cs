@@ -17,6 +17,10 @@ public sealed class ServerHealthCheckService(
     private static readonly TimeSpan CheckTimeout = TimeSpan.FromSeconds(8);
     private readonly SemaphoreSlim _checkGate = new(1, 1);
 
+    // Разбор строки подключения — один раз на старте, а не каждые 15 секунд.
+    private readonly NpgsqlConnectionStringBuilder _connectionStringBuilder =
+        new(DataAccessBase.ResolveConnectionString(configuration));
+
     /// <inheritdoc/>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -72,15 +76,14 @@ public sealed class ServerHealthCheckService(
         var before = monitor.Snapshot.Database;
         try
         {
-            var builder = new NpgsqlConnectionStringBuilder(DataAccessBase.ResolveConnectionString(configuration));
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(CheckTimeout);
-            await using var conn = new NpgsqlConnection(builder.ConnectionString);
+            await using var conn = new NpgsqlConnection(_connectionStringBuilder.ConnectionString);
             await conn.OpenAsync(timeoutCts.Token);
             await using var cmd = new NpgsqlCommand("SELECT 1", conn);
             _ = await cmd.ExecuteScalarAsync(timeoutCts.Token);
 
-            var endpoint = $"{builder.Host}:{builder.Port}/{builder.Database}";
+            var endpoint = $"{_connectionStringBuilder.Host}:{_connectionStringBuilder.Port}/{_connectionStringBuilder.Database}";
             monitor.ReportDatabase(true, endpoint);
             LogIfRecovered(before, "Health database recovered: {Endpoint}", endpoint);
         }

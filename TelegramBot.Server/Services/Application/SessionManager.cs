@@ -6,7 +6,7 @@ namespace TelegramBot.Server.Services.Application;
 /// <summary>
 /// Менеджер сессий пользователей с потокобезопасной блокировкой и фоновой очисткой.
 /// </summary>
-public class SessionManager : IDisposable
+public sealed class SessionManager : IDisposable
 {
     private static readonly TimeSpan CleanupInterval = TimeSpan.FromMinutes(30);
 

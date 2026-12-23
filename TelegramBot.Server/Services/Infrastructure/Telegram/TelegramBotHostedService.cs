@@ -9,7 +9,7 @@ using TelegramBot.Server.Services.Application;
 
 namespace TelegramBot.Server.Services.Infrastructure.Telegram;
 
-public class TelegramBotHostedService(
+public sealed class TelegramBotHostedService(
     ITelegramBotClient botClient,
     CommandAppService commandAppService,
     SchemaReadyGate schemaReadyGate,

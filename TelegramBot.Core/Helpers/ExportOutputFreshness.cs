@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using TelegramBot.Core.Config;
 using TelegramBot.Core.Constants;
 
@@ -10,6 +12,12 @@ namespace TelegramBot.Core.Helpers;
 public static class ExportOutputFreshness
 {
     private static readonly TimeSpan MaxAge = TimeSpan.FromDays(30);
+
+    // Проверка корня повторяется для каждой команды одного файла в одном сабмите, а обход предков
+    // пути на SMB — несколько metadata-вызовов. Ключ включает rootPath: смена корня администратором
+    // не переиспользует устаревший результат.
+    private static readonly ConcurrentDictionary<(string RootPath, string ExportDirectory), bool> RootValidationCache = new();
+    private const int MaxRootValidationCacheEntries = 512;
     private const string DwgSearchPattern = "*.dwg";
     private const string DwgCompleteMarkerFileName = ".rbf-dwg-export-complete";
     private const string DataFopExtension = ".txt";
@@ -55,8 +63,7 @@ public static class ExportOutputFreshness
             return false;
         }
 
-        if (string.IsNullOrWhiteSpace(rootPath)
-            || !FileSystemOptions.IsPathWithinRoot(rootPath, exportDirectory))
+        if (!IsWithinRootCached(rootPath, exportDirectory))
         {
             return false;
         }
@@ -74,8 +81,7 @@ public static class ExportOutputFreshness
             return true;
         }
 
-        var extensions = GetOutputExtensions(commandText);
-        if (extensions.Length == 0)
+        if (!OutputExtensions.TryGetValue(commandText, out var extensions))
         {
             return false;
         }
@@ -168,15 +174,16 @@ public static class ExportOutputFreshness
         }
     }
 
-    private static string[] GetOutputExtensions(string commandText) => commandText.ToUpperInvariant() switch
-    {
-        CommandCodes.Pdf => [".pdf"],
-        CommandCodes.Nwc => [".nwc"],
-        CommandCodes.Ifc => [".ifc"],
-        CommandCodes.Data => [".md", DataFopExtension],
-        CommandCodes.Vrpack => [".fbx"],
-        _ => [],
-    };
+    // FrozenDictionary вместо ToUpperInvariant-переключателя: без аллокации строки на каждый вызов.
+    private static readonly FrozenDictionary<string, string[]> OutputExtensions =
+        new Dictionary<string, string[]>
+        {
+            [CommandCodes.Pdf] = [".pdf"],
+            [CommandCodes.Nwc] = [".nwc"],
+            [CommandCodes.Ifc] = [".ifc"],
+            [CommandCodes.Data] = [".md", DataFopExtension],
+            [CommandCodes.Vrpack] = [".fbx"],
+        }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     private static bool AllFresh(DateTime sourceWriteUtc, FileInfo[] files, TimeSpan maxAge)
     {
@@ -214,4 +221,24 @@ public static class ExportOutputFreshness
 
     private static IEnumerable<string> SortedNames(IEnumerable<FileInfo> files) =>
         files.Select(file => file.Name).OrderBy(name => name, StringComparer.OrdinalIgnoreCase);
+
+    private static bool IsWithinRootCached(string? rootPath, string exportDirectory)
+    {
+        // Пустой root канонизируется: IsPathWithinRoot на нём вернёт false и результат закешируется.
+        var normalizedRoot = rootPath ?? string.Empty;
+        var key = (normalizedRoot, exportDirectory);
+        if (RootValidationCache.TryGetValue(key, out var withinRoot))
+        {
+            return withinRoot;
+        }
+
+        withinRoot = FileSystemOptions.IsPathWithinRoot(normalizedRoot, exportDirectory);
+        if (RootValidationCache.Count >= MaxRootValidationCacheEntries)
+        {
+            RootValidationCache.Clear();
+        }
+
+        RootValidationCache[key] = withinRoot;
+        return withinRoot;
+    }
 }

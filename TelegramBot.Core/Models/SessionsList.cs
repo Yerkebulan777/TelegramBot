@@ -1,7 +1,7 @@
 namespace TelegramBot.Core.Models;
 
 /// <summary>Элемент списка сессий с краткой сводкой статусов.</summary>
-public class SessionsList
+public sealed class SessionsList
 {
     public int SessionId { get; set; }
     public string Username { get; set; } = string.Empty;

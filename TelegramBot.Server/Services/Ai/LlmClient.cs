@@ -22,7 +22,14 @@ public sealed class LlmClient(IOptions<LlmOptions> options, ILogger<LlmClient> l
 
     private static HttpClient CreateClient(LlmOptions options)
     {
-        var client = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        // PooledConnectionLifetime: долгоживущий клиент переустанавливает соединения при смене endpoint/DNS.
+        var client = new HttpClient(new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        })
+        {
+            Timeout = Timeout.InfiniteTimeSpan,
+        };
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", options.ApiKey);
         return client;
     }

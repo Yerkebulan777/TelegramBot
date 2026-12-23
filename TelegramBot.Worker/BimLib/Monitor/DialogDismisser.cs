@@ -194,9 +194,17 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
         return buttons == null ? Task.FromResult<string?>(null) : TryClickButtonAsync(hwndDlg, buttons, ct);
     }
 
-    private static bool ContainsAny(string value, params string[] needles)
+    private static bool ContainsAny(string value, params ReadOnlySpan<string> needles)
     {
-        return needles.Any(needle => value.Contains(needle, StringComparison.OrdinalIgnoreCase));
+        foreach (var needle in needles)
+        {
+            if (value.Contains(needle, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

@@ -48,13 +48,13 @@ public sealed class ProjectCleanupHandler(
 
         if (string.IsNullOrEmpty(token))
         {
-            var projects = fileBrowser.BuildProjectKeyboard(root, CallbackPrefixes.Cleanup);
+            var projects = await fileBrowser.BuildProjectKeyboardAsync(root, CallbackPrefixes.Cleanup, cancellationToken);
             await ShowAsync(context, "Выберите проект для очистки:",
                 new InlineKeyboardMarkup(projects.InlineKeyboard.Append(_cancelRow)));
             return;
         }
 
-        var project = fileBrowser.ResolveSelectionPath(root, root, token);
+        var project = (await fileBrowser.ResolveSelectionPathAsync(root, root, token, cancellationToken)).Path;
         if (!ValidatePathWithinRoot(root, project, "cleanup", context))
         {
             await outputService.AnswerCallbackAsync(context, "⚠ Недопустимый путь.");

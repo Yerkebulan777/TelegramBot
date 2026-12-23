@@ -1,6 +1,6 @@
 namespace TelegramBot.Core.Config;
 
-public class LlmOptions
+public sealed class LlmOptions
 {
     public const string SectionName = "Llm";
 

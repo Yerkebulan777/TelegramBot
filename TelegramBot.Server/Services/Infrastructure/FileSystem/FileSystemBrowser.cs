@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using Telegram.Bot.Types.ReplyMarkups;
 using TelegramBot.Core.Config;
 using TelegramBot.Core.Constants;
+using TelegramBot.Core.Helpers;
 using TelegramBot.Core.Models;
 using TelegramBot.Server.Helpers;
 using TelegramBot.Server.Services.Application;
@@ -16,10 +17,10 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
     private readonly FileSystemOptions _options = options.Value;
     private readonly Regex _folderRegex = new(options.Value.SectionFolderPattern, RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    [GeneratedRegex(@"(?:^|[_ -])[BSCPKITGM]+\d*[_ -][ASRPGJOVIK]+\d*", RegexOptions.IgnoreCase | RegexOptions.Compiled, "ru-RU")]
+    [GeneratedRegex(@"(?:^|[_ -])[BSCPKITGM]+\d*[_ -][ASRPGJOVIK]+\d*", RegexOptions.IgnoreCase, "ru-RU")]
     private static partial Regex ValidRvtFilePattern();
 
-    [GeneratedRegex(@"\.\d{3,5}$", RegexOptions.Compiled)]
+    [GeneratedRegex(@"\.\d{3,5}$")]
     private static partial Regex RevitBackupFilePattern();
 
     private static readonly HashSet<string> _sectionAcronyms = new(StringComparer.OrdinalIgnoreCase)
@@ -28,6 +29,9 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
     };
 
     private const long _rvtMinFileSizeBytes = 50L * 1024 * 1024;
+
+    /// <summary>Бюджет одной операции с сетевой папкой при навигации: дольше — деградация вместо зависания.</summary>
+    private static readonly TimeSpan ShareCallTimeout = TimeSpan.FromSeconds(10);
     private const int _projectButtonNameLength = 50;
 
     private static readonly Regex _rvtSectionPattern = ValidRvtFilePattern();
@@ -42,7 +46,15 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
 
     internal readonly record struct FileCandidate(string Path, bool IsDirectory);
 
-    public InlineKeyboardMarkup GetSectionsView(UserSession session, string path)
+    /// <summary>
+    /// Обход сетевой папки — синхронный I/O: выполняется в ограниченном пуле FileExistence с таймаутом,
+    /// чтобы обработчик Telegram не держал поток на недоступном share. Таймаут — пустая клавиатура.
+    /// </summary>
+    public Task<InlineKeyboardMarkup> GetSectionsViewAsync(UserSession session, string path, CancellationToken cancellationToken = default) =>
+        FileExistence.RunWithinAsync(
+            () => GetSectionsView(session, path), ShareCallTimeout, InlineKeyboardMarkup.Empty(), cancellationToken);
+
+    private InlineKeyboardMarkup GetSectionsView(UserSession session, string path)
     {
         return SelectionFlow.GetLevel(path, session.RootPath, _options.ProjectDirectoryName) switch
         {
@@ -52,39 +64,51 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
         };
     }
 
-    public List<string> GetSelectableFiles(string path)
-    {
-        return GetSectionFiles(path);
-    }
+    public Task<List<string>> GetSelectableFilesAsync(string path, CancellationToken cancellationToken = default) =>
+        FileExistence.RunWithinAsync(() => GetSectionFiles(path), ShareCallTimeout, [], cancellationToken);
 
-    public string? ResolveSelectionPath(string rootPath, string currentPath, string callbackArgument) =>
-        ResolveSelectionPath(rootPath, currentPath, callbackArgument, out _);
+    public Task<InlineKeyboardMarkup> BuildProjectKeyboardAsync(string path, string callbackPrefix, CancellationToken cancellationToken = default) =>
+        FileExistence.RunWithinAsync(
+            () => BuildProjectKeyboard(path, callbackPrefix), ShareCallTimeout, InlineKeyboardMarkup.Empty(), cancellationToken);
 
-    internal string? ResolveSelectionPath(
-        string rootPath, string currentPath, string callbackArgument, out IReadOnlyList<FileCandidate>? fileCandidates)
+    /// <summary>Папки разделов: обход share — в ограниченном пуле с таймаутом; таймаут — пустой список.</summary>
+    public static Task<List<string>> GetSectionFoldersAsync(string path, CancellationToken cancellationToken = default) =>
+        FileExistence.RunWithinAsync(() => GetSectionFolders(path), ShareCallTimeout, [], cancellationToken);
+
+    /// <summary>
+    /// Асинхронный резолв callback-токена в путь: кандидаты файлов уровня Files возвращаются парой,
+    /// чтобы переиспользовать уже прочитанный с share список при перерисовке клавиатуры.
+    /// Internal: FileCandidate — internal-тип.
+    /// </summary>
+    internal Task<(string? Path, IReadOnlyList<FileCandidate>? Candidates)> ResolveSelectionPathAsync(
+        string rootPath, string currentPath, string callbackArgument, CancellationToken cancellationToken = default) =>
+        FileExistence.RunWithinAsync(
+            () => ResolveSelectionPathCore(rootPath, currentPath, callbackArgument),
+            ShareCallTimeout, (Path: null, Candidates: null), cancellationToken);
+
+    internal (string? Path, IReadOnlyList<FileCandidate>? Candidates) ResolveSelectionPathCore(
+        string rootPath, string currentPath, string callbackArgument)
     {
-        fileCandidates = null;
         if (string.IsNullOrWhiteSpace(callbackArgument))
         {
-            return null;
+            return (null, null);
         }
 
         var level = SelectionFlow.GetLevel(currentPath, rootPath, _options.ProjectDirectoryName);
-        if (level == SelectionFlow.Level.Files)
-        {
-            fileCandidates = GetFilesLevelCandidates(currentPath);
-        }
-
+        var fileCandidates = level == SelectionFlow.Level.Files ? GetFilesLevelCandidates(currentPath) : null;
         IEnumerable<string> paths = level switch
         {
             SelectionFlow.Level.Files => fileCandidates!.Select(static candidate => candidate.Path),
             SelectionFlow.Level.Sections => GetSectionFolders(currentPath),
             _ => GetProjectFolders(currentPath)
         };
-        return paths.FirstOrDefault(path => string.Equals(CreateSelectionToken(path), callbackArgument, StringComparison.OrdinalIgnoreCase));
+
+        var resolved = paths.FirstOrDefault(path =>
+            string.Equals(CreateSelectionToken(path), callbackArgument, StringComparison.OrdinalIgnoreCase));
+        return (resolved, fileCandidates);
     }
 
-    public InlineKeyboardMarkup BuildProjectKeyboard(string path, string callbackPrefix = CallbackPrefixes.OpenFolder)
+    private InlineKeyboardMarkup BuildProjectKeyboard(string path, string callbackPrefix = CallbackPrefixes.OpenFolder)
     {
         var folders = GetProjectFolders(path);
         var buttons = new List<List<InlineKeyboardButton>>(folders.Count);

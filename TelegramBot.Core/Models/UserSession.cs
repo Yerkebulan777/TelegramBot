@@ -3,7 +3,7 @@ namespace TelegramBot.Core.Models;
 /// <summary>
 /// Represents a user session with DB-backed message tracking.
 /// </summary>
-public class UserSession
+public sealed class UserSession
 {
     public long UserId { get; init; }
     public DateTime LastActivity { get; set; } = DateTime.UtcNow;

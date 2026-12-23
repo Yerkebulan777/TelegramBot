@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -25,6 +26,9 @@ internal static partial class RevitJournalHelper
         "err ",
         "Error:",
     ];
+
+    private static readonly SearchValues<string> ErrorMarkerValues =
+        SearchValues.Create(ErrorMarkers, StringComparison.OrdinalIgnoreCase);
 
     private const int TailReadBytes = 128 * 1024;
     private const int MaxEvidenceChars = 4096;
@@ -116,7 +120,7 @@ internal static partial class RevitJournalHelper
         {
             var line = lines[i];
             var isLastBlock = i >= lines.Count - AlwaysIncludeLastLines;
-            if (isLastBlock || ErrorMarkers.Any(m => line.Contains(m, StringComparison.OrdinalIgnoreCase)))
+            if (isLastBlock || line.AsSpan().IndexOfAny(ErrorMarkerValues) >= 0)
             {
                 var trimmed = line.Trim();
                 if (trimmed.Length > 0)

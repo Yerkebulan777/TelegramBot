@@ -149,18 +149,19 @@ public sealed class NotificationSenderService(
     private async Task<Message> SendCompletionNotificationAsync(int sessionId, string correlationId, CancellationToken cancellationToken)
     {
         var session = await sessionDataService.GetSessionCompletionSummaryAsync(sessionId);
+        var failed = session.Failed;
         // Сводка failed-команд для трассировки: дошли ли причины из БД до уведомления.
-        var failedWithMsg = session.Failed.Count(command => !string.IsNullOrWhiteSpace(command.ErrorMessage));
+        var failedWithMsg = failed.Count(static command => !string.IsNullOrWhiteSpace(command.ErrorMessage));
         logger.LogInformation(
             "Notify summary: session={SessionId}, corr={CorrelationId}, done={Done}, failed={Failed}, failedWithMsg={FailedWithMsg}, warned={Warned}, upToDate={UpToDate}, total={Total}",
-            sessionId, correlationId, session.DoneFiles, session.FailedFiles, failedWithMsg, session.Warned.Count(), session.UpToDate.Count(), session.TotalFiles);
+            sessionId, correlationId, session.DoneFiles, session.FailedFiles, failedWithMsg, session.Warned.Count, session.UpToDate.Count, session.TotalFiles);
 
         if (logger.IsEnabled(LogLevel.Debug))
         {
-            foreach (var failed in session.Failed)
+            foreach (var failedCommand in failed)
             {
                 logger.LogDebug("Notify failed detail: session={SessionId}, file={File}, err={Msg}",
-                    sessionId, Path.GetFileName(failed.FilePath), failed.ErrorMessage ?? "<null>");
+                    sessionId, Path.GetFileName(failedCommand.FilePath), failedCommand.ErrorMessage ?? "<null>");
             }
         }
 

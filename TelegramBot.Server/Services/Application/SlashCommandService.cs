@@ -283,7 +283,7 @@ public sealed class SlashCommandService(
         try
         {
             var keyboard = candidates is null
-                ? keyboardBuilder.GetSelectionKeyboard(session)
+                ? await keyboardBuilder.GetSelectionKeyboardAsync(session, cancellationToken)
                 : FileSystemBrowser.BuildFilesKeyboard(session, candidates);
             buildMs = timer.ElapsedMilliseconds;
             using var editTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

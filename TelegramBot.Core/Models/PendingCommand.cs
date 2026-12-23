@@ -1,7 +1,7 @@
 namespace TelegramBot.Core.Models;
 
 /// <summary>Команда, ожидающая выполнения воркером.</summary>
-public class PendingCommand
+public sealed class PendingCommand
 {
     public int CommandId { get; set; }
     public int SessionId { get; set; }

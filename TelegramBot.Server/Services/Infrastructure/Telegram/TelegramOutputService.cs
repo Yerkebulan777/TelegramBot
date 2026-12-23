@@ -11,7 +11,7 @@ using TelegramBot.Server.Helpers;
 
 namespace TelegramBot.Server.Services.Infrastructure.Telegram;
 
-public class TelegramOutputService(
+public sealed class TelegramOutputService(
     ITelegramBotClient botClient,
     MessageTrackingDataService messageTrackingService,
     ILogger<TelegramOutputService> logger)

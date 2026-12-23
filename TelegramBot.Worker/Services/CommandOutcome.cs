@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using System.Buffers;
 using System.Diagnostics;
 using TelegramBot.Core.Config;
 using TelegramBot.Core.Constants;
@@ -211,6 +212,10 @@ public sealed class CommandOutcome(
         "file validation failed",
     ];
 
+    // По исходной строке с OrdinalIgnoreCase — без аллокации ToLowerInvariant-копии сообщения.
+    private static readonly SearchValues<string> PermanentFailureValues =
+        SearchValues.Create(PermanentFailurePatterns, StringComparison.OrdinalIgnoreCase);
+
     private static bool IsPermanentFailure(string errorMessage, Exception? exception)
     {
         if (exception is FileNotFoundException or DirectoryNotFoundException or PathTooLongException)
@@ -218,7 +223,6 @@ public sealed class CommandOutcome(
             return true;
         }
 
-        var message = errorMessage.ToLowerInvariant();
-        return PermanentFailurePatterns.Any(message.Contains);
+        return errorMessage.AsSpan().IndexOfAny(PermanentFailureValues) >= 0;
     }
 }

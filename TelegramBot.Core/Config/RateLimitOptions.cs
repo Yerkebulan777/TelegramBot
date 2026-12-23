@@ -1,6 +1,6 @@
 namespace TelegramBot.Core.Config;
 
-public class RateLimitOptions
+public sealed class RateLimitOptions
 {
     public const string SectionName = "RateLimit";
     public int MaxRequests { get; init; } = 10;
