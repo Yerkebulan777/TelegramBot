@@ -8,5 +8,6 @@ public sealed class CommandRerunSnapshot
     public required string FilePath { get; set; }
     public required string RootPath { get; set; }
     public int Priority { get; set; }
+    public string? ModelPaths { get; set; }
     public string? ProjectName { get; set; }
 }

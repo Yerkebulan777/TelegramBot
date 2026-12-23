@@ -54,7 +54,7 @@ public sealed class ResultFile
     public string? ErrorDetails { get; set; }
 
     /// <summary>
-    /// Одна строка: файл (PDF/NWC/IFC/DATA) или папка (DWG). Не массив.
+    /// Файл (PDF/NWC/IFC/DATA) или папка (DWG); для <c>CLASH</c> — отчёты Excel, по одному пути в строке.
     /// </summary>
     [XmlElement("outputFiles")]
     public string? OutputFiles { get; set; }
@@ -69,4 +69,8 @@ public sealed class ResultFile
     /// <summary>Время выполнения в мс (все статусы). Пишет AddIn; опционально по XSD.</summary>
     [XmlElement("executionTimeMilliseconds")]
     public long? ExecutionTimeMilliseconds { get; set; }
+
+    /// <summary>Итог проверки коллизий для пользователя, многострочный (<c>CLASH</c>).</summary>
+    [XmlElement("summaryMessage")]
+    public string? SummaryMessage { get; set; }
 }

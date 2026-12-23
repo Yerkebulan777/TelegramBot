@@ -159,12 +159,14 @@ try {
         -ValidSamples @(
             "taskfile-valid-1.xml",
             "taskfile-valid-2.xml",
-            "taskfile-valid-3.xml"
+            "taskfile-valid-3.xml",
+            "taskfile-valid-4.xml"
         ) `
         -InvalidSamples @(
             "taskfile-invalid-missing-fields.xml",
             "taskfile-invalid-wrong-type-commandid.xml",
-            "taskfile-invalid-unknown-option.xml"
+            "taskfile-invalid-unknown-option.xml",
+            "taskfile-invalid-empty-model-names.xml"
         )
 
     Validate-Samples `
@@ -174,7 +176,8 @@ try {
             "resultfile-valid-1.xml",
             "resultfile-valid-2.xml",
             "resultfile-valid-3.xml",
-            "resultfile-valid-4.xml"
+            "resultfile-valid-4.xml",
+            "resultfile-valid-5.xml"
         ) `
         -InvalidSamples @(
             "resultfile-invalid-missing-status.xml",

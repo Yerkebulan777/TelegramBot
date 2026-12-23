@@ -31,21 +31,26 @@ internal static partial class SqlQueries
             WHERE c.Status IN ('pending', 'processing')
               AND c.SessionId != @SessionId;";
 
+        // Общий Partition у CLASH: Navisworks запускается один на всю очередь, а не один на проект.
         internal const string InsertBatch = @"
-            INSERT INTO Commands (SessionId, CommandText, FilePath, RootPath, ExecutionOrder, Priority, Partition)
+            INSERT INTO Commands (SessionId, CommandText, FilePath, RootPath, ExecutionOrder, Priority, ModelPaths, Partition)
             SELECT @SessionId,
                    data.CommandText,
                    data.FilePath,
                    @RootPath,
                    data.ExecutionOrder,
                    data.Priority,
-                   'file:' || md5(lower(COALESCE(NULLIF(data.FilePath, ''), data.CommandText)))
+                   data.ModelPaths,
+                   CASE WHEN data.CommandText = 'CLASH' THEN 'command:CLASH'
+                        ELSE 'file:' || md5(lower(COALESCE(NULLIF(data.FilePath, ''), data.CommandText)))
+                   END
             FROM unnest(
                 @CommandTexts::text[],
                 @FilePaths::text[],
                 @Orders::int[],
-                @Priorities::int[]
-            ) AS data(CommandText, FilePath, ExecutionOrder, Priority)
+                @Priorities::int[],
+                @ModelPaths::text[]
+            ) AS data(CommandText, FilePath, ExecutionOrder, Priority, ModelPaths)
             ON CONFLICT (CommandText, FilePath) WHERE Status IN ('pending', 'processing') DO NOTHING
             RETURNING CommandText, FilePath";
 
@@ -112,7 +117,7 @@ internal static partial class SqlQueries
             LIMIT 1;";
 
         internal const string GetRerunSnapshots = @"
-            SELECT c.CommandId AS SourceCommandId, c.CommandText, c.FilePath, c.RootPath, c.Priority, s.ProjectName
+            SELECT c.CommandId AS SourceCommandId, c.CommandText, c.FilePath, c.RootPath, c.Priority, c.ModelPaths, s.ProjectName
             FROM Commands c
             JOIN Sessions s ON s.SessionId = c.SessionId
             WHERE c.CommandId = ANY(@CommandIds)
@@ -134,6 +139,8 @@ internal static partial class SqlQueries
                 ErrorMessage = @ErrorMessage,
                 ExportFolder = @ExportFolder,
                 IsUpToDate = @IsUpToDate,
+                OutputFiles = @OutputFiles,
+                SummaryMessage = @SummaryMessage,
                 Lease = NULL,
                 NextRetryAt = NULL
             WHERE CommandId = @CommandId
@@ -168,6 +175,7 @@ internal static partial class SqlQueries
             )
             SELECT EXISTS (SELECT 1 FROM command_updated);";
 
+        // CLASH ждёт все активные выгрузки NWC своего проекта, в том числе из чужих заданий.
         internal static readonly string ClaimAndReturn = $@"
             WITH candidates AS (
                 SELECT c.CommandId, c.SessionId, c.CommandText, c.FilePath, c.RootPath, c.ExecutionOrder,
@@ -186,6 +194,13 @@ internal static partial class SqlQueries
                       WHERE running.Status = 'processing'
                         AND running.Partition = c.Partition
                   )
+                  AND (c.CommandText <> 'CLASH' OR NOT EXISTS (
+                      SELECT 1
+                      FROM Commands nwc
+                      WHERE nwc.CommandText = 'NWC'
+                        AND nwc.Status IN ('pending', 'processing')
+                        AND starts_with(lower(nwc.FilePath), lower(c.FilePath || '\'))
+                  ))
             ),
             one_per_partition AS (
                 SELECT DISTINCT ON (Partition)
@@ -219,7 +234,14 @@ internal static partial class SqlQueries
                       selected.FilePath, selected.RootPath, selected.ExecutionOrder, selected.UserId,
                       selected.Username, selected.CorrelationId,
                       selected.Partition,
-                      selected.Priority, selected.RetryCount, c.Lease;";
+                      selected.Priority, selected.RetryCount, c.Lease, c.ModelPaths,
+                      EXISTS (
+                          SELECT 1
+                          FROM Commands nwc
+                          WHERE nwc.SessionId = c.SessionId
+                            AND nwc.CommandText = 'NWC'
+                            AND nwc.Status = 'Failed'
+                      ) AS HasFailedNwc;";
 
         internal const string ReturnToPending = @"
             UPDATE Commands
@@ -283,7 +305,8 @@ internal static partial class SqlQueries
 
         // Все не-Deleted строки сессии. Warning плагина — Status=Done и непустой ErrorMessage (см. SessionCompletionSummary.Warned).
         internal const string GetCommandsForCompletion = @"
-            SELECT FilePath, RootPath, CommandText, Status, ErrorMessage, ExportFolder, IsUpToDate
+            SELECT FilePath, RootPath, CommandText, Status, ErrorMessage, ExportFolder, IsUpToDate,
+                   ModelPaths, OutputFiles, SummaryMessage
             FROM Commands
             WHERE SessionId = @SessionId
               AND Status != 'Deleted'

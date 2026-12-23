@@ -75,7 +75,10 @@ internal static partial class SqlQueries
             ADD COLUMN IF NOT EXISTS UpdatedAt TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             ADD COLUMN IF NOT EXISTS RootPath TEXT,
             ADD COLUMN IF NOT EXISTS ExportFolder TEXT,
-            ADD COLUMN IF NOT EXISTS IsUpToDate BOOLEAN NOT NULL DEFAULT FALSE;
+            ADD COLUMN IF NOT EXISTS IsUpToDate BOOLEAN NOT NULL DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS ModelPaths TEXT,
+            ADD COLUMN IF NOT EXISTS OutputFiles TEXT,
+            ADD COLUMN IF NOT EXISTS SummaryMessage TEXT;
 
             ALTER TABLE Commands
             ALTER COLUMN Lease TYPE BIGINT,

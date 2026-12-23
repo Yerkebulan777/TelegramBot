@@ -81,6 +81,7 @@ public sealed class SessionDataService(
         var filePaths = new string[totalRows];
         var orders = new int[totalRows];
         var priorities = new int[totalRows];
+        var modelPaths = new string?[totalRows];
 
         for (var i = 0; i < totalRows; i++)
         {
@@ -88,12 +89,13 @@ public sealed class SessionDataService(
             filePaths[i] = pairs[i].FilePath;
             orders[i] = i + 1;
             priorities[i] = pairs[i].Priority;
+            modelPaths[i] = pairs[i].ModelPaths;
         }
 
         // ON CONFLICT DO NOTHING отсекает только конфликтующие (команда, файл)-пары —
         // остальные пары из этого же запроса вставляются штатно.
         var insertedRows = (await conn.QueryAsync<InsertedRow>(SqlQueries.Commands.InsertBatch,
-            new { SessionId = sessionId, CommandTexts = commandTexts, FilePaths = filePaths, RootPath = rootPath, Orders = orders, Priorities = priorities },
+            new { SessionId = sessionId, CommandTexts = commandTexts, FilePaths = filePaths, RootPath = rootPath, Orders = orders, Priorities = priorities, ModelPaths = modelPaths },
             tx)).ToList();
 
         var insertedPairs = insertedRows.Select(r => (r.CommandText, r.FilePath)).ToHashSet();

@@ -43,6 +43,15 @@ public sealed class SessionCommandInfo
     /// <summary>Абсолютная папка экспорта, вычисленная Worker из <c>outputFiles</c>; null — экспорта нет.</summary>
     public string? ExportFolder { get; set; }
 
+    /// <summary>Только <c>CLASH</c>: пути выбранных RVT, по одному в строке.</summary>
+    public string? ModelPaths { get; set; }
+
+    /// <summary>Только <c>CLASH</c>: пути отчётов Excel, по одному в строке.</summary>
+    public string? OutputFiles { get; set; }
+
+    /// <summary>Итог проверки коллизий от плагина.</summary>
+    public string? SummaryMessage { get; set; }
+
     /// <summary>Команда завершена без запуска Revit: актуальные файлы экспорта уже существовали.</summary>
     public bool IsUpToDate { get; set; }
 }

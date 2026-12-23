@@ -9,6 +9,13 @@ public sealed class PendingCommand
     public required string CommandText { get; set; }
     public string? FilePath { get; set; }
     public string? RootPath { get; set; }
+
+    /// <summary>Только <c>CLASH</c>: пути выбранных RVT, по одному в строке.</summary>
+    public string? ModelPaths { get; set; }
+
+    /// <summary>В этом же задании выгрузка NWC завершилась ошибкой.</summary>
+    public bool HasFailedNwc { get; set; }
+
     public long UserId { get; set; }
     public int RetryCount { get; set; }
 

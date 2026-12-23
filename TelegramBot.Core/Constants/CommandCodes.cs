@@ -11,4 +11,5 @@ public static class CommandCodes
     public const string Vrpack = "VRPACK";
     public const string Resave = "RESAVE";
     public const string MergeDwg = "MERGEDWG";
+    public const string Clash = "CLASH";
 }

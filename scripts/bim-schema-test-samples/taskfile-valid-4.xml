@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<taskFile>
+  <commandId>47</commandId>
+  <commandText>CLASH</commandText>
+  <filePath>C:/Projects/3240_00_M3</filePath>
+  <resultFilePath>C:/Tasks/result_3240_00_M3_47.xml</resultFilePath>
+  <options>
+    <modelNames>
+      <modelName>3240_00_AR</modelName>
+      <modelName>3240_00_KR</modelName>
+    </modelNames>
+  </options>
+</taskFile>

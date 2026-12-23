@@ -35,12 +35,16 @@ public sealed class TaskFile
     [XmlElement("resultFilePath")]
     public required string ResultFilePath { get; set; }
 
-    /// <summary>Зарезервировано; сейчас пусто (контрактный sample — <c>&lt;options /&gt;</c>).</summary>
+    /// <summary>Параметры команды; пусто (<c>&lt;options /&gt;</c>) для всех, кроме <c>CLASH</c>.</summary>
     [XmlElement("options")]
     public TaskFileOptions? Options { get; set; }
 }
 
-/// <summary>Пустой контейнер <c>options</c> — зарезервирован, дочерних элементов нет.</summary>
+/// <summary>Контейнер <c>options</c>.</summary>
 public sealed class TaskFileOptions
 {
+    /// <summary>Только <c>CLASH</c>: имена выбранных RVT без расширения. null — элемент не пишется.</summary>
+    [XmlArray("modelNames")]
+    [XmlArrayItem("modelName")]
+    public string[]? ModelNames { get; set; }
 }

@@ -10,9 +10,24 @@
         <xs:element name="options" minOccurs="0">
           <xs:complexType>
             <xs:sequence>
-              <!-- Зарезервировано для будущих параметров команды. stopOnFirstError убран:
-                   обеспечивается остановкой SheetExportService после первой ошибки,
+              <!-- stopOnFirstError убран: обеспечивается остановкой SheetExportService после первой ошибки,
                    частичный успех контрактом ResultFile не допускается. -->
+              <xs:element name="modelNames" minOccurs="0">
+                <xs:annotation>
+                  <xs:documentation>CLASH only: RVT names without extension. Absent for Revit commands.</xs:documentation>
+                </xs:annotation>
+                <xs:complexType>
+                  <xs:sequence>
+                    <xs:element name="modelName" maxOccurs="unbounded">
+                      <xs:simpleType>
+                        <xs:restriction base="xs:string">
+                          <xs:minLength value="1" />
+                        </xs:restriction>
+                      </xs:simpleType>
+                    </xs:element>
+                  </xs:sequence>
+                </xs:complexType>
+              </xs:element>
             </xs:sequence>
           </xs:complexType>
         </xs:element>

@@ -104,7 +104,9 @@ public sealed class CommandDataService(
         int? processId = null,
         string? errorMessage = null,
         string? exportFolder = null,
-        bool isUpToDate = false)
+        bool isUpToDate = false,
+        string? outputFiles = null,
+        string? summaryMessage = null)
     {
         if (status is not Statuses.Done and not Statuses.Failed)
         {
@@ -139,6 +141,8 @@ public sealed class CommandDataService(
                         ErrorMessage = errorMessage,
                         ExportFolder = exportFolder,
                         IsUpToDate = isUpToDate,
+                        OutputFiles = outputFiles,
+                        SummaryMessage = summaryMessage,
                         ClaimedLease = command.Lease,
                     },
                     transaction,
