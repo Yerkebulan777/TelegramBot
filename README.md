@@ -123,6 +123,7 @@ Get-Process TelegramBot.Server -ErrorAction SilentlyContinue
 ## Поведение (кратко)
 
 - Очередь: Worker polling 1 с (`Worker:FallbackPollingIntervalSeconds`; 0 = 1). Одна операция на файл (`Partition`); разные файлы — до `MaxConcurrentCommands`. Между глобальными запусками Revit — ≥ 15 с, между запусками AutoCAD (`MERGEDWG`) — ≥ 15 с (`ProcessLaunchGate`).
+- `CLASH`: нужны Navisworks Manage 2026 и плагин ClashManager на машине Worker. Другой путь к `Roamer.exe` — `Worker:Commands:CLASH:ExecutablePath` в `appsettings.Local.json`.
 - `/export` включает `VRPACK` — выгрузка 3D-модели в FBX (папка `10_VRPACK` рядом с проектом) для импорта в Twinmotion/Unity/Unreal.
 - `/ask` — вопросы по модели: бот берёт последний успешный экспорт DATA (`.md`) и отвечает через LLM. Настройки — в `appsettings.Local.json`:
   ```json

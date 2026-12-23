@@ -57,7 +57,7 @@ Handlers: `FileSelection`, `CommandToggle`, `CommandSelection`, `SessionManageme
 | Группа | Коды |
 |---|---|
 | Export | `PDF`, `DWG`, `NWC`, `DATA`, `IFC`, `VRPACK` (FBX в `10_VRPACK`) |
-| Automation | `RESAVE`, `MERGEDWG` (AutoCAD + AutoBIMFusion) |
+| Automation | `RESAVE`, `MERGEDWG` (AutoCAD + AutoBIMFusion), `CLASH` (Navisworks + ClashManager, ADR-017) |
 
 `/ask` — вопросы по DATA-экспорту: `SlashCommandService` (флоу `AskFlow`), лимит/реестр в `AskQuestions` (`AskDataService`, advisory `AskQuestion`), ответы через `LlmClient` (секция `Llm` в `appsettings.Local.json`).
 
@@ -74,6 +74,8 @@ Polling (1s) → lease cleanup → ClaimPendingCommands → Prepare → Start �
 `CommandTraits.RequiresRevit`: PDF, DWG, NWC, DATA, IFC, VRPACK, RESAVE. TaskFile — `REVITBIMFUSION_TASK_FILE` (без контрактных CLI; `/language RUS` допустим).
 
 `MERGEDWG`: RVT → папка `{Base}/02_DWG/{relative?}/{RevitFileName}/` (как DrawingExportModule); `.scr` + status JSON (retry/FileShare как ResultFile); `acad.exe /nologo /b`.
+
+`CLASH`: одна команда на весь выбор, `FilePath` — папка проекта, пути RVT — в `ModelPaths`. Ждёт выгрузок `NWC` своего проекта; TaskFile через `CLASHMANAGER_TASK_FILE`, ResultFile обязателен.
 
 ## PostgreSQL
 

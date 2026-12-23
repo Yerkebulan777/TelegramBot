@@ -35,6 +35,8 @@ Telegram → Session + Commands (1 tx)
 Priority (меньше = раньше): PDF/DWG (1) → NWC (2) → IFC/RESAVE (3) → DATA/VRPACK (4) → остальное (5).  
 `Partition = "file:" + md5(lower(FilePath))` — одна команда на partition.
 
+`CLASH` (ADR-017): один `Partition = "command:CLASH"` на всю очередь. Вместе с ним в то же задание ставится `NWC` для файлов без свежего экспорта; `ClaimAndReturn` не выдаёт `CLASH`, пока у RVT этого проекта есть `NWC` в `pending`/`processing`. Если `NWC` этого задания завершился `Failed`, `CLASH` получает `Failed` без запуска Navisworks. Повтор из `/status` снова ставит `NWC` и `CLASH` с тем же `ModelPaths`.
+
 Корень: `RuntimeSettings.root_path` (+ admin user id). Admin — строка `root_path_admin_user_id`: пока её нет и `AllowedUserIds` пуст, её занимает первый написавший боту в личку — автоматически, без подтверждения (`TryAdmitAsync` → `RootPathDataService.TryClaimAdministrationAsync`: `INSERT … ON CONFLICT DO NOTHING` + чтение записанного значения; ADR-016). `TelegramBot:AdminUserId` главнее: Server при каждом старте переносит значение в `RuntimeSettings`. Пока admin не назначен, смену корня запрещает всем fail-closed; отправивший путь админом не становится. Ошибка чтения admin → отказ смены корня (fail-closed). Буква диска/`UNC` → `UncPathResolver`; в Telegram UNC не показывается. Снимок пишется в `Commands.RootPath`. `RootPathSetup` кладёт заявку на 30 мин; активный путь меняет только подтверждение admin в `/help`.
 
 ## 2. Claim
@@ -67,6 +69,7 @@ Priority (меньше = раньше): PDF/DWG (1) → NWC (2) → IFC/RESAVE (
 | `MERGEDWG` status JSON `success=true` | `Done` |
 | `MERGEDWG` status JSON `success=false` / битый JSON | permanent `Failed` |
 | `MERGEDWG` status отсутствует / sharing после retry | retry / permanent по exit |
+| `CLASH` без ResultFile, в том числе при exit 0 | retry |
 | wrapper без ResultFile, exit 0 / ≠0 | `Done` / retry / permanent |
 | timeout | kill; если плагин уже записал успех — `Done`, иначе `Failed` без retry |
 

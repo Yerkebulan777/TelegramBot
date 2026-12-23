@@ -20,6 +20,7 @@ dotnet build TelegramBot.slnx
 - Worker: poll 1 с, partition scheduling, `ProcessLaunchGate` ≥ 15 с (Revit и AutoCAD независимо, lock ids в `AdvisoryLockIds`); `CommandPersistenceException` ≠ BIM-ошибка; очередь и cleanup ждут `SchemaReadyGate`
 - Revit: `REVITBIMFUSION_TASK_FILE`; `RequiresRevit`: PDF, DWG, NWC, DATA, IFC, RESAVE
 - `MERGEDWG`: AutoCAD + AutoBIMFusion; путь DWG как DrawingExportModule (`02_DWG/.../{RevitFileName}/`); status JSON — retry/FileShare как ResultFile
+- `CLASH`: Navisworks + ClashManager; одна команда на выбор, `FilePath` — папка проекта, RVT — в `ModelPaths`; сначала обновляет `NWC` (ADR-017)
 - Администратор — первый написавший боту в личку, пока он не назначен и `AllowedUserIds` пуст (без подтверждения, ADR-016); `TelegramBot:AdminUserId` в конфиге главнее; ошибка чтения admin → fail-closed
 - `RootPathSetup` — заявка 30 мин; активный корень меняет только admin в Telegram
 - `Async` suffix; без `async void` / sync-over-async / `ConfigureAwait(false)`
