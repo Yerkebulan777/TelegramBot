@@ -3,6 +3,16 @@ using TelegramBot.Core.Constants;
 
 namespace TelegramBot.Core.Models;
 
+/// <summary>Элемент текущего экрана выбора: папка проекта/раздела/подпапка или файл.</summary>
+public readonly record struct SelectionEntry(string Path, bool IsDirectory);
+
+/// <summary>Снимок содержимого текущего экрана выбора для переключения и «Выбрать все» без повторного обхода SMB.</summary>
+public sealed record SelectionScreenSnapshot(
+    string Path,
+    SelectionFlow.Level Level,
+    IReadOnlyList<SelectionEntry> Entries,
+    IReadOnlyList<string> AllSelectableFiles);
+
 /// <summary>
 /// Состояние и переходы потока выбора задания (selection flow): выбор команд → проект →
 /// разделы → файлы → подтверждение. Чистый модуль: не знает про Telegram, БД и файловую
@@ -150,42 +160,70 @@ public sealed class SelectionFlow
     /// <summary>
     /// Открывает папку по уже разрешённому пути (только навигация). С уровня проектов — одиночный выбор:
     /// предыдущий выбор файлов и разделов сбрасывается, путь углубляется в 01_PROJECT.
+    /// Возвращает функцию отката при сбое отрисовки.
     /// </summary>
-    public void OpenFolder(string newPath)
+    public Action OpenFolder(string newPath)
     {
+        var previousPath = CurrentPath;
         if (CurrentLevel == Level.Project)
         {
+            var previousFiles = _selectedFiles.ToArray();
+            var previousSections = _selectedSections.ToArray();
             _selectedFiles.Clear();
             _selectedSections.Clear();
-            newPath = Path.Combine(newPath, _projectDirectoryName);
+            CurrentPath = Path.Combine(newPath, _projectDirectoryName);
+            return () =>
+            {
+                CurrentPath = previousPath;
+                _selectedFiles.Clear();
+                _selectedFiles.UnionWith(previousFiles);
+                _selectedSections.Clear();
+                _selectedSections.UnionWith(previousSections);
+            };
         }
 
         CurrentPath = newPath;
+        return () => CurrentPath = previousPath;
     }
 
-    /// <summary>Уровень разделов: переключает отметку раздела; в разделы заходит <see cref="Confirm"/> по очереди.</summary>
-    public void ToggleSection(string sectionPath)
+    /// <summary>Уровень разделов: переключает отметку раздела; в разделы заходит <see cref="Confirm"/> по очереди. Возвращает функцию отката.</summary>
+    public Action ToggleSection(string sectionPath)
     {
         if (_selectedSections.Remove(sectionPath))
         {
             // Снятый раздел не должен незаметно уйти в отправку файлами, выбранными в нём раньше.
             var prefix = sectionPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var removedFiles = _selectedFiles.Where(file => file.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray();
             _ = _selectedFiles.RemoveWhere(file => file.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
-            return;
+            return () =>
+            {
+                _ = _selectedSections.Add(sectionPath);
+                _selectedFiles.UnionWith(removedFiles);
+            };
         }
 
         _ = _selectedSections.Add(sectionPath);
+        return () => _ = _selectedSections.Remove(sectionPath);
     }
 
-    /// <summary>Добавляет разделы к выбору («Выбрать все» на уровне разделов).</summary>
-    public void AddSections(IEnumerable<string> sectionPaths) => _selectedSections.UnionWith(sectionPaths);
+    /// <summary>Добавляет разделы к выбору («Выбрать все» на уровне разделов). Возвращает функцию отката.</summary>
+    public Action AddSections(IEnumerable<string> sectionPaths)
+    {
+        var added = sectionPaths.Where(_selectedSections.Add).ToArray();
+        return () => _selectedSections.ExceptWith(added);
+    }
 
     /// <summary>
     /// Шаг назад: с уровня файлов — в папку раздела (или вверх из подпапки 01_RVT), сбросив очередь разделов;
-    /// иначе — на корень, сбросив отметки разделов.
+    /// иначе — на корень, сбросив отметки разделов. Возвращает функцию отката.
     /// </summary>
-    public void GoBack()
+    public Action GoBack()
     {
+        var previousPath = CurrentPath;
+        var previousSections = _selectedSections.ToArray();
+        var previousQueue = _sections;
+        var previousIndex = _sectionIndex;
+
         if (CurrentLevel == Level.Files)
         {
             var parent = Path.GetDirectoryName(CurrentPath) ?? _rootPath;
@@ -206,35 +244,52 @@ public sealed class SelectionFlow
             _selectedSections.Clear();
             CurrentPath = _rootPath;
         }
+
+        return () =>
+        {
+            CurrentPath = previousPath;
+            _selectedSections.Clear();
+            _selectedSections.UnionWith(previousSections);
+            _sections = previousQueue;
+            _sectionIndex = previousIndex;
+        };
     }
 
     // ────────────────────────── Файлы ──────────────────────────
 
     /// <summary>
     /// Переключает выбор файла. На уровне проектов — одиночный выбор (сброс + выбор),
-    /// на уровнях разделов/файлов — обычный тоггл. True — файл выбран.
+    /// на уровнях разделов/файлов — обычный тоггл. Возвращает функцию отката.
     /// </summary>
-    public bool ToggleFile(string filePath)
+    public Action ToggleFile(string filePath)
     {
         if (CurrentLevel == Level.Project)
         {
+            var previousFiles = _selectedFiles.ToArray();
             _selectedFiles.Clear();
             _selectedFiles.Add(filePath);
-            return true;
+            return () =>
+            {
+                _selectedFiles.Clear();
+                _selectedFiles.UnionWith(previousFiles);
+            };
         }
 
-        if (_selectedFiles.Contains(filePath))
+        if (_selectedFiles.Remove(filePath))
         {
-            _ = _selectedFiles.Remove(filePath);
-            return false;
+            return () => _ = _selectedFiles.Add(filePath);
         }
 
         _selectedFiles.Add(filePath);
-        return true;
+        return () => _ = _selectedFiles.Remove(filePath);
     }
 
-    /// <summary>Добавляет файлы к выбору («Выбрать все»).</summary>
-    public void AddFiles(IEnumerable<string> filePaths) => _selectedFiles.UnionWith(filePaths);
+    /// <summary>Добавляет файлы к выбору («Выбрать все»). Возвращает функцию отката.</summary>
+    public Action AddFiles(IEnumerable<string> filePaths)
+    {
+        var added = filePaths.Where(_selectedFiles.Add).ToArray();
+        return () => _selectedFiles.ExceptWith(added);
+    }
 
     // ────────────────────────── Подтверждение ──────────────────────────
 

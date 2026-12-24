@@ -278,21 +278,40 @@ public sealed class SlashCommandService(
 
     internal async Task<bool> RenderSelectionAsync(
         long userId, UserSession session, CancellationToken cancellationToken,
-        Action? undoNavigation = null, IReadOnlyList<FileSystemBrowser.FileCandidate>? candidates = null)
+        Action? undoNavigation = null, SelectionScreenSnapshot? snapshot = null)
     {
         var updated = false;
+        var loadedFromShare = snapshot is null;
+        var shareTimedOut = false;
         var timer = Stopwatch.StartNew();
         long? buildMs = null;
         try
         {
-            var keyboard = candidates is null
-                ? await keyboardBuilder.GetSelectionKeyboardAsync(session, cancellationToken)
-                : FileSystemBrowser.BuildFilesKeyboard(session, candidates);
-            buildMs = timer.ElapsedMilliseconds;
-            using var editTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            editTimeout.CancelAfter(TimeSpan.FromSeconds(10));
-            updated = await outputService.EditMessageReplyMarkupAsync(
-                userId, session.FileSelectionMessageId!.Value, keyboard, editTimeout.Token);
+            if (snapshot is null)
+            {
+                snapshot = await keyboardBuilder.LoadSelectionScreenAsync(session, cancellationToken);
+                buildMs = timer.ElapsedMilliseconds;
+                if (snapshot is null)
+                {
+                    shareTimedOut = true;
+                    logger.LogWarning("Сбой выбора: user={UserId} этап={Stage} ошибка={Error} время={ElapsedMs} мс",
+                        userId, "список файлов", "ShareTimeout", timer.ElapsedMilliseconds);
+                }
+            }
+
+            if (!shareTimedOut)
+            {
+                var keyboard = KeyboardBuilder.BuildSelectionKeyboard(session, snapshot!);
+                buildMs ??= timer.ElapsedMilliseconds;
+                using var editTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                editTimeout.CancelAfter(TimeSpan.FromSeconds(10));
+                updated = await outputService.EditMessageReplyMarkupAsync(
+                    userId, session.FileSelectionMessageId!.Value, keyboard, editTimeout.Token);
+                if (updated)
+                {
+                    session.CurrentSelectionScreen = snapshot;
+                }
+            }
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
@@ -301,7 +320,7 @@ public sealed class SlashCommandService(
         }
         finally
         {
-            if (undoNavigation is not null && buildMs.HasValue)
+            if (loadedFromShare && buildMs.HasValue && !shareTimedOut)
             {
                 logger.LogInformation("Экран выбора: user={UserId} обновлён={Updated} список={BuildMs} мс Telegram={EditMs} мс",
                     userId, updated, buildMs.Value, timer.ElapsedMilliseconds - buildMs.Value);
@@ -315,11 +334,12 @@ public sealed class SlashCommandService(
 
         if (!updated)
         {
-            await SendSafeResponseAsync(
-                userId, undoNavigation is null
-                    ? "⚠️ Не удалось обновить список. Откройте меню команды заново."
-                    : "⚠️ Не удалось открыть следующий список. Повторите подтверждение.",
-                session, cancellationToken);
+            var warning = shareTimedOut
+                ? "⚠️ Сетевая папка не ответила вовремя. Повторите попытку."
+                : undoNavigation is not null
+                    ? "⚠️ Не удалось обновить список. Повторите попытку."
+                    : "⚠️ Не удалось обновить список. Откройте меню команды заново.";
+            await SendSafeResponseAsync(userId, warning, session, cancellationToken);
         }
 
         return updated;

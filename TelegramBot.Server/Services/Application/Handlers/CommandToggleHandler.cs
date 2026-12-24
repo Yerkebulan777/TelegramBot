@@ -22,6 +22,6 @@ public sealed class CommandToggleHandler(
         _ = context.Session.Selection.ToggleCommand(command.Code);
 
         var keyboard = keyboardBuilder.GetCommandKeyboard(command.Group, context.Session);
-        await outputService.EditMessageReplyMarkupAsync(context.UserId, context.MessageId, keyboard);
+        await outputService.EditMessageReplyMarkupAsync(context.UserId, context.MessageId, keyboard, cancellationToken);
     }
 }

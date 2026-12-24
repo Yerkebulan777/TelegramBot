@@ -174,10 +174,8 @@ public sealed class NotificationSenderService(
                     timeout.CancelAfter(ReportTimeout);
                     var content = await FileExistence.RunWithinAsync(
                         () => ReadReport(command.RootPath, path), ReportTimeout, fallbackOnTimeout: null, timeout.Token);
-                    // Имя файла у отчётов одинаковое, различает их папка шаблона.
-                    var fileName = $"{Path.GetFileName(Path.GetDirectoryName(path))} {Path.GetFileName(path)}";
                     if (content is null
-                        || await telegramOutput.SendDocumentAsync(session.UserId, content, fileName, timeout.Token) is null)
+                        || await telegramOutput.SendDocumentAsync(session.UserId, content, GetReportFileName(path), timeout.Token) is null)
                     {
                         logger.LogWarning("Clash report not delivered: session={SessionId}, path={Path}", sessionId, path);
                     }
@@ -189,6 +187,10 @@ public sealed class NotificationSenderService(
             }
         }
     }
+
+    // Имя файла у отчётов одинаковое, различает их папка шаблона.
+    private static string GetReportFileName(string path) =>
+        $"{Path.GetFileName(Path.GetDirectoryName(path))} {Path.GetFileName(path)}";
 
     // Путь пришёл из ResultFile плагина: отправляем только отчёт из папки проектов.
     private static byte[]? ReadReport(string? rootPath, string path) =>

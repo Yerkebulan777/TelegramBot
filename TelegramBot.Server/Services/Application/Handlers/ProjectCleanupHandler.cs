@@ -49,12 +49,25 @@ public sealed class ProjectCleanupHandler(
         if (string.IsNullOrEmpty(token))
         {
             var projects = await fileBrowser.BuildProjectKeyboardAsync(root, CallbackPrefixes.Cleanup, cancellationToken);
+            if (projects is null)
+            {
+                await ShowAsync(context, "⚠️ Сетевая папка не ответила вовремя. Повторите позже.",
+                    new InlineKeyboardMarkup([_cancelRow]));
+                return;
+            }
+
             await ShowAsync(context, "Выберите проект для очистки:",
                 new InlineKeyboardMarkup(projects.InlineKeyboard.Append(_cancelRow)));
             return;
         }
 
-        var project = (await fileBrowser.ResolveSelectionPathAsync(root, root, token, cancellationToken)).Path;
+        var (project, timedOut) = await fileBrowser.ResolveSelectionPathAsync(root, root, token, cancellationToken);
+        if (timedOut)
+        {
+            await outputService.AnswerCallbackAsync(context, "⚠️ Сетевая папка не ответила. Попробуйте ещё раз.");
+            return;
+        }
+
         if (!ValidatePathWithinRoot(root, project, "cleanup", context))
         {
             await outputService.AnswerCallbackAsync(context, "⚠ Недопустимый путь.");

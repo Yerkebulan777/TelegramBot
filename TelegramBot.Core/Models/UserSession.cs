@@ -1,3 +1,5 @@
+using TelegramBot.Core.Config;
+
 namespace TelegramBot.Core.Models;
 
 /// <summary>
@@ -10,6 +12,18 @@ public sealed class UserSession
 
     /// <summary>Состояние и переходы потока выбора задания (команды, файлы, навигация).</summary>
     public SelectionFlow Selection { get; } = new();
+
+    /// <summary>Снимок последнего успешно отрисованного экрана выбора для быстрого тоггла без повторного SMB-обхода.</summary>
+    public SelectionScreenSnapshot? CurrentSelectionScreen { get; set; }
+
+    public SelectionScreenSnapshot? TryGetMatchingSelectionScreen() =>
+        CurrentSelectionScreen is { } snapshot
+        && string.Equals(
+            FileSystemOptions.NormalizePath(snapshot.Path),
+            FileSystemOptions.NormalizePath(Selection.CurrentPath),
+            StringComparison.OrdinalIgnoreCase)
+            ? snapshot
+            : null;
 
     /// <summary>Текущий фильтр в /status: ALL, ACTIVE, DONE, FAILED.</summary>
     public string StatusFilter { get; set; } = "ALL";
@@ -46,6 +60,7 @@ public sealed class UserSession
     {
         RootPath = rootPath;
         Selection.Reset(rootPath);
+        CurrentSelectionScreen = null;
         CommandSelectionMessageId = null;
         FileSelectionMessageId = null;
         StatusMessageId = null;

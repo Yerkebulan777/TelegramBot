@@ -8,7 +8,6 @@ using TelegramBot.Core.Constants;
 using TelegramBot.Core.Helpers;
 using TelegramBot.Core.Models;
 using TelegramBot.Server.Helpers;
-using TelegramBot.Server.Services.Application;
 
 namespace TelegramBot.Server.Services.Infrastructure.FileSystem;
 
@@ -30,8 +29,8 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
 
     private const long _rvtMinFileSizeBytes = 50L * 1024 * 1024;
 
-    /// <summary>Бюджет одной операции с сетевой папкой при навигации: дольше — деградация вместо зависания.</summary>
-    private static readonly TimeSpan ShareCallTimeout = TimeSpan.FromSeconds(10);
+    /// <summary>Бюджет одной операции с сетевой папкой при навигации: дольше — отказ без потери текущих кнопок.</summary>
+    private static readonly TimeSpan ShareCallTimeout = TimeSpan.FromSeconds(15);
     private const int _projectButtonNameLength = 50;
 
     private static readonly Regex _rvtSectionPattern = ValidRvtFilePattern();
@@ -44,79 +43,115 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
         AttributesToSkip = FileAttributes.ReparsePoint,
     };
 
-    internal readonly record struct FileCandidate(string Path, bool IsDirectory);
-
     /// <summary>
-    /// Обход сетевой папки — синхронный I/O: выполняется в ограниченном пуле FileExistence с таймаутом,
-    /// чтобы обработчик Telegram не держал поток на недоступном share. Таймаут — пустая клавиатура.
+    /// Загружает снимок текущего экрана выбора в ограниченном пуле <see cref="FileExistence"/> с таймаутом.
+    /// Возвращает <c>null</c> при таймауте или ошибке доступа к сетевой папке, чтобы не затирать текущие кнопки.
     /// </summary>
-    public Task<InlineKeyboardMarkup> GetSectionsViewAsync(UserSession session, string path, CancellationToken cancellationToken = default) =>
+    public Task<SelectionScreenSnapshot?> LoadSelectionScreenAsync(
+        string rootPath, string path, CancellationToken cancellationToken = default) =>
         FileExistence.RunWithinAsync(
-            () => GetSectionsView(session, path), ShareCallTimeout, InlineKeyboardMarkup.Empty(), cancellationToken);
+            () => LoadSelectionScreen(rootPath, path),
+            ShareCallTimeout,
+            fallbackOnTimeout: null,
+            cancellationToken);
 
-    private InlineKeyboardMarkup GetSectionsView(UserSession session, string path)
+    private SelectionScreenSnapshot? LoadSelectionScreen(string rootPath, string path)
     {
-        return SelectionFlow.GetLevel(path, session.RootPath, _options.ProjectDirectoryName) switch
+        var level = SelectionFlow.GetLevel(path, rootPath, _options.ProjectDirectoryName);
+        return level switch
         {
-            SelectionFlow.Level.Files => BuildFilesKeyboard(session, GetFilesLevelCandidates(path)),
-            SelectionFlow.Level.Sections => BuildSectionKeyboard(session, path),
-            _ => BuildProjectKeyboard(path)
+            SelectionFlow.Level.Files => LoadFilesLevelSnapshot(path),
+            SelectionFlow.Level.Sections => LoadDirectorySnapshot(path, SelectionFlow.Level.Sections, GetSectionFolders),
+            _ => LoadDirectorySnapshot(path, SelectionFlow.Level.Project, GetProjectFolders)
         };
     }
 
-    public Task<List<string>> GetSelectableFilesAsync(string path, CancellationToken cancellationToken = default) =>
-        FileExistence.RunWithinAsync(() => GetSectionFiles(path), ShareCallTimeout, [], cancellationToken);
+    private SelectionScreenSnapshot? LoadDirectorySnapshot(
+        string path, SelectionFlow.Level level, Func<string, List<string>?> loader)
+    {
+        var folders = loader(path);
+        if (folders is null)
+        {
+            return null;
+        }
 
-    public Task<InlineKeyboardMarkup> BuildProjectKeyboardAsync(string path, string callbackPrefix, CancellationToken cancellationToken = default) =>
+        var entries = folders.Select(static dir => new SelectionEntry(dir, IsDirectory: true)).ToList();
+        return new SelectionScreenSnapshot(path, level, entries, []);
+    }
+
+    public Task<InlineKeyboardMarkup?> BuildProjectKeyboardAsync(
+        string path, string callbackPrefix, CancellationToken cancellationToken = default) =>
         FileExistence.RunWithinAsync(
-            () => BuildProjectKeyboard(path, callbackPrefix), ShareCallTimeout, InlineKeyboardMarkup.Empty(), cancellationToken);
+            () =>
+            {
+                var folders = GetProjectFolders(path);
+                if (folders is null)
+                {
+                    return null;
+                }
 
-    /// <summary>Папки разделов: обход share — в ограниченном пуле с таймаутом; таймаут — пустой список.</summary>
-    public static Task<List<string>> GetSectionFoldersAsync(string path, CancellationToken cancellationToken = default) =>
-        FileExistence.RunWithinAsync(() => GetSectionFolders(path), ShareCallTimeout, [], cancellationToken);
+                var entries = folders.Select(static dir => new SelectionEntry(dir, IsDirectory: true)).ToList();
+                return BuildProjectKeyboard(entries, callbackPrefix, includeCancelIfEmpty: false);
+            },
+            ShareCallTimeout,
+            fallbackOnTimeout: null,
+            cancellationToken);
 
     /// <summary>
-    /// Асинхронный резолв callback-токена в путь: кандидаты файлов уровня Files возвращаются парой,
-    /// чтобы переиспользовать уже прочитанный с share список при перерисовке клавиатуры.
-    /// Internal: FileCandidate — internal-тип.
+    /// Асинхронный резолв callback-токена в путь по свежему снимку папки.
+    /// При таймауте или ошибке SMB возвращает <c>(null, true)</c>.
     /// </summary>
-    internal Task<(string? Path, IReadOnlyList<FileCandidate>? Candidates)> ResolveSelectionPathAsync(
-        string rootPath, string currentPath, string callbackArgument, CancellationToken cancellationToken = default) =>
-        FileExistence.RunWithinAsync(
-            () => ResolveSelectionPathCore(rootPath, currentPath, callbackArgument),
-            ShareCallTimeout, (Path: null, Candidates: null), cancellationToken);
-
-    internal (string? Path, IReadOnlyList<FileCandidate>? Candidates) ResolveSelectionPathCore(
-        string rootPath, string currentPath, string callbackArgument)
+    public async Task<(string? Path, bool TimedOut)> ResolveSelectionPathAsync(
+        string rootPath, string currentPath, string callbackArgument, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(callbackArgument))
         {
-            return (null, null);
+            return (null, false);
         }
 
-        var level = SelectionFlow.GetLevel(currentPath, rootPath, _options.ProjectDirectoryName);
-        var fileCandidates = level == SelectionFlow.Level.Files ? GetFilesLevelCandidates(currentPath) : null;
-        IEnumerable<string> paths = level switch
-        {
-            SelectionFlow.Level.Files => fileCandidates!.Select(static candidate => candidate.Path),
-            SelectionFlow.Level.Sections => GetSectionFolders(currentPath),
-            _ => GetProjectFolders(currentPath)
-        };
-
-        var resolved = paths.FirstOrDefault(path =>
-            string.Equals(CreateSelectionToken(path), callbackArgument, StringComparison.OrdinalIgnoreCase));
-        return (resolved, fileCandidates);
+        var snapshot = await LoadSelectionScreenAsync(rootPath, currentPath, cancellationToken);
+        return snapshot is null
+            ? (null, true)
+            : (ResolveEntryPath(snapshot, callbackArgument), false);
     }
 
-    private InlineKeyboardMarkup BuildProjectKeyboard(string path, string callbackPrefix = CallbackPrefixes.OpenFolder)
+    public static string? ResolveEntryPath(SelectionScreenSnapshot snapshot, string callbackArgument)
     {
-        var folders = GetProjectFolders(path);
-        var buttons = new List<List<InlineKeyboardButton>>(folders.Count);
-
-        foreach (var dir in folders)
+        if (string.IsNullOrWhiteSpace(callbackArgument))
         {
-            var label = $"📁 {FormatProjectButtonName(Path.GetFileName(dir))}";
-            buttons.Add([InlineKeyboardButton.WithCallbackData(label, $"{callbackPrefix}{CreateSelectionToken(dir)}")]);
+            return null;
+        }
+
+        return snapshot.Entries
+            .Select(static entry => entry.Path)
+            .FirstOrDefault(path =>
+                string.Equals(CreateSelectionToken(path), callbackArgument, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static InlineKeyboardMarkup BuildSelectionKeyboard(UserSession session, SelectionScreenSnapshot snapshot) =>
+        snapshot.Level switch
+        {
+            SelectionFlow.Level.Files => BuildFilesKeyboard(session, snapshot.Entries),
+            SelectionFlow.Level.Sections => BuildSectionKeyboard(session, snapshot.Entries, snapshot.Path),
+            _ => BuildProjectKeyboard(snapshot.Entries, CallbackPrefixes.OpenFolder, includeCancelIfEmpty: true)
+        };
+
+    private static InlineKeyboardMarkup BuildProjectKeyboard(
+        IReadOnlyList<SelectionEntry> entries, string callbackPrefix, bool includeCancelIfEmpty)
+    {
+        if (entries.Count == 0 && includeCancelIfEmpty)
+        {
+            return new InlineKeyboardMarkup([
+                [InlineKeyboardButton.WithCallbackData(ButtonTexts.Cancel, CallbackPrefixes.CancelFileSelection)]
+            ]);
+        }
+
+        var buttons = new List<List<InlineKeyboardButton>>(entries.Count);
+
+        foreach (var entry in entries)
+        {
+            var label = $"📁 {FormatProjectButtonName(Path.GetFileName(entry.Path))}";
+            buttons.Add([InlineKeyboardButton.WithCallbackData(label, $"{callbackPrefix}{CreateSelectionToken(entry.Path)}")]);
         }
 
         return new InlineKeyboardMarkup(buttons);
@@ -139,20 +174,19 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
         return name[..prefixLength].PadRight(_projectButtonNameLength - suffix.Length) + suffix;
     }
 
-    private InlineKeyboardMarkup BuildSectionKeyboard(UserSession session, string path)
+    private static InlineKeyboardMarkup BuildSectionKeyboard(
+        UserSession session, IReadOnlyList<SelectionEntry> entries, string path)
     {
         var selected = session.Selection.SelectedSections;
-        var buttons = new List<List<InlineKeyboardButton>>
+        var buttons = new List<List<InlineKeyboardButton>>(entries.Count + 3)
         {
             new() { InlineKeyboardButton.WithCallbackData("⬅️ Назад", CallbackPrefixes.OpenFolder) }
         };
 
-        // Add only section folders
-        var folders = GetSectionFolders(path);
-        foreach (var dir in folders)
+        foreach (var entry in entries)
         {
-            var label = $"{(selected.Contains(dir) ? "✅ " : "📁 ")}{Path.GetFileName(dir)}";
-            buttons.Add([InlineKeyboardButton.WithCallbackData(label, $"{CallbackPrefixes.OpenFolder}{CreateSelectionToken(dir)}")]);
+            var label = $"{(selected.Contains(entry.Path) ? "✅ " : "📁 ")}{Path.GetFileName(entry.Path)}";
+            buttons.Add([InlineKeyboardButton.WithCallbackData(label, $"{CallbackPrefixes.OpenFolder}{CreateSelectionToken(entry.Path)}")]);
         }
 
         AddSelectionFooter(buttons, path);
@@ -174,23 +208,23 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
 
     /// <summary>
     /// Список файлов раздела: та же механика выбора (чекбоксы + "Выбрать все"), что и у списка разделов.
-    /// Если в целевой RVT-директории есть валидные подпапки (без '#' и содержащие файлы .rvt) И файлы верхнего уровня,
-    /// то отображаются кнопки подпапок (📁/✅) и кнопки файлов верхнего уровня (🔵/✅),
+    /// Если в целевой RVT-директории есть валидные подпапки (без '#', '*_backup', 'Revit_temp' и содержащие файлы .rvt)
+    /// И файлы верхнего уровня, то отображаются кнопки подпапок (📁/✅) и кнопки файлов верхнего уровня (🔵/✅),
     /// иначе отображаются только файлы верхнего уровня или файлы из подпапки.
     /// </summary>
-    internal static InlineKeyboardMarkup BuildFilesKeyboard(UserSession session, IReadOnlyList<FileCandidate> candidates)
+    private static InlineKeyboardMarkup BuildFilesKeyboard(
+        UserSession session, IReadOnlyList<SelectionEntry> entries)
     {
         var selected = session.Selection.SelectedFiles;
-        var buttons = new List<List<InlineKeyboardButton>>(candidates.Count + 3)
+        var buttons = new List<List<InlineKeyboardButton>>(entries.Count + 3)
         {
             new() { InlineKeyboardButton.WithCallbackData("⬅️ Назад", CallbackPrefixes.OpenFolder) }
         };
 
-        foreach (var (path, isDirectory) in candidates)
+        foreach (var (path, isDirectory) in entries)
         {
             if (isDirectory)
             {
-                // It's a subfolder
                 var prefix = path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
                 var hasSelection = selected.Any(file => file.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
                 var label = $"{(hasSelection ? "✅ " : "📁 ")}{Path.GetFileName(path)}";
@@ -198,7 +232,6 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
             }
             else
             {
-                // It's a file
                 var label = $"{(selected.Contains(path) ? "✅ " : "🔵 ")}{Path.GetFileName(path)}";
                 buttons.Add([InlineKeyboardButton.WithCallbackData(label, $"{CallbackPrefixes.File}{CreateSelectionToken(path)}")]);
             }
@@ -220,11 +253,11 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
     /// <summary>
     /// Папки-проекты: совпадают с SectionFolderPattern и содержат ProjectDirectoryName.
     /// </summary>
-    private List<string> GetProjectFolders(string path)
+    private List<string>? GetProjectFolders(string path)
     {
         var result = new List<string>(100);
 
-        if (Directory.Exists(path))
+        try
         {
             foreach (var dir in Directory.EnumerateDirectories(path, "*", _enumOptions))
             {
@@ -233,163 +266,177 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
                 {
                     continue;
                 }
+
                 var projectDirPath = Path.Combine(dir, _options.ProjectDirectoryName);
                 if (_folderRegex.IsMatch(folderName) && Directory.Exists(projectDirPath))
                 {
                     result.Add(dir);
                 }
             }
-        }
 
-        return result;
+            return result;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return result;
+        }
+        catch (IOException ex)
+        {
+            logger.LogWarning(ex, "Scan project folders fail: {Path}", path);
+            return null;
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            logger.LogWarning(ex, "Access denied scanning project folders: {Path}", path);
+            return null;
+        }
     }
 
     /// <summary>Папки разделов внутри ProjectDirectoryName, имя которых содержит известный acronym.</summary>
-    public static List<string> GetSectionFolders(string path)
+    private List<string>? GetSectionFolders(string path)
     {
-        if (Directory.Exists(path))
+        try
         {
-            return [.. Directory.GetDirectories(path, "*", _enumOptions).Where(dir => !Path.GetFileName(dir.AsSpan()).Contains('#') && ContainsSectionAcronym(Path.GetFileName(dir)))];
+            return [.. Directory.GetDirectories(path, "*", _enumOptions)
+                .Where(static dir => !Path.GetFileName(dir.AsSpan()).Contains('#') && ContainsSectionAcronym(Path.GetFileName(dir)))];
         }
-        else
+        catch (DirectoryNotFoundException)
         {
             return [];
+        }
+        catch (IOException ex)
+        {
+            logger.LogWarning(ex, "Scan section folders fail: {Path}", path);
+            return null;
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            logger.LogWarning(ex, "Access denied scanning section folders: {Path}", path);
+            return null;
         }
     }
 
     /// <summary>
-    /// Получает кандидатов на уровне Files: субпапки 01_RVT и файлы верхнего уровня.
-    /// Если мы находимся в подпапке 01_RVT, возвращает файлы из этой подпапки.
+    /// Загружает снимок уровня Files за один проход по <c>01_RVT</c>.
+    /// Возвращает <c>null</c> при ошибке доступа к корневой папке уровня.
     /// </summary>
-    private List<FileCandidate> GetFilesLevelCandidates(string currentPath)
+    private SelectionScreenSnapshot? LoadFilesLevelSnapshot(string currentPath)
     {
-        var result = new List<FileCandidate>();
-
-        // Check if currentPath is inside a subfolder of 01_RVT
         var parent = Path.GetDirectoryName(currentPath);
         var parentDir = parent != null ? Path.GetFileName(parent) : null;
 
         if (parent != null && string.Equals(parentDir, _options.RvtDirectoryName, StringComparison.OrdinalIgnoreCase))
         {
-            // We're inside a subfolder of 01_RVT, return only files from this subfolder
-            result.AddRange(GetSectionFiles(currentPath).Select(static path => new FileCandidate(path, IsDirectory: false)));
-        }
-        else
-        {
-            // We're at the section level, add valid subfolders and ONLY top-level files
-            var subfolders = GetValidSubfolders(currentPath);
-            result.AddRange(subfolders.Select(static folder => new FileCandidate(folder.Path, IsDirectory: true)));
-
-            var rvtDir = Path.Combine(currentPath, _options.RvtDirectoryName);
-            if (Directory.Exists(rvtDir))
+            try
             {
-                var topLevelFiles = RevitFileDeduplicator.Deduplicate(CollectRevitFiles(new DirectoryInfo(rvtDir)));
-                result.AddRange(topLevelFiles.Select(static path => new FileCandidate(path, IsDirectory: false)));
+                var subfolderInfo = new DirectoryInfo(currentPath);
+                var files = RevitFileDeduplicator.Deduplicate(CollectRevitFiles(subfolderInfo));
+                var entries = files.Select(static path => new SelectionEntry(path, IsDirectory: false)).ToList();
+                return new SelectionScreenSnapshot(currentPath, SelectionFlow.Level.Files, entries, files);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return new SelectionScreenSnapshot(currentPath, SelectionFlow.Level.Files, [], []);
+            }
+            catch (IOException ex)
+            {
+                logger.LogWarning(ex, "Scan RVT subfolder fail: {SubfolderPath}", currentPath);
+                return null;
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                logger.LogWarning(ex, "Access denied: {SubfolderPath}", currentPath);
+                return null;
             }
         }
 
-        return result;
-    }
+        var rvtDir = Path.Combine(currentPath, _options.RvtDirectoryName);
 
-    /// <summary>
-    /// Получает подпапки в 01_RVT и собранные файлы; исключает '#' и пустые подпапки.
-    /// </summary>
-    private List<(string Path, List<string> Files)> GetValidSubfolders(string sectionPath)
-    {
-        var rvtDir = Path.Combine(sectionPath, _options.RvtDirectoryName);
-
-        if (!Directory.Exists(rvtDir))
-        {
-            return [];
-        }
+        var mandatoryOnly = new List<string>(10);
+        var sectionMatched = new List<string>(10);
+        var candidateSubfolders = new List<DirectoryInfo>();
 
         try
         {
             var root = new DirectoryInfo(rvtDir);
-            return [.. root.EnumerateDirectories("*", _enumOptions)
-                .Where(s => !s.Name.Contains('#'))
-                .Select(s => (Path: s.FullName, Files: CollectRevitFiles(s)))
-                .Where(s => s.Files.Count > 0)
-                .OrderBy(s => Path.GetFileName(s.Path), StringComparer.OrdinalIgnoreCase)];
+            foreach (var entry in root.EnumerateFileSystemInfos("*", _enumOptions))
+            {
+                if (entry is FileInfo fileInfo)
+                {
+                    if (fileInfo.Extension.Equals(".rvt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        TryAddRevitFile(fileInfo, mandatoryOnly, sectionMatched);
+                    }
+                }
+                else if (entry is DirectoryInfo subDir && !IsIgnoredSubfolder(subDir.Name))
+                {
+                    candidateSubfolders.Add(subDir);
+                }
+            }
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return new SelectionScreenSnapshot(currentPath, SelectionFlow.Level.Files, [], []);
         }
         catch (IOException ex)
         {
-            logger.LogWarning(ex, "Scan RVT subfolders fail: {RvtDir}", rvtDir);
-            return [];
+            logger.LogWarning(ex, "Scan RVT dirInfo fail: {RvtDir}", rvtDir);
+            return null;
         }
         catch (UnauthorizedAccessException ex)
         {
             logger.LogWarning(ex, "Access denied: {RvtDir}", rvtDir);
-            return [];
-        }
-    }
-
-
-
-    /// <summary>
-    /// Дедуплицированные .rvt-файлы раздела.
-    /// Стратегия (максимальная производительность — без глубокого рекурсивного скана):
-    /// 1. Если мы находимся в подпапке 01_RVT, берём файлы из неё.
-    /// 2. Иначе (находимся в разделе), берём файлы верхнего уровня 01_RVT.
-    ///    Если они есть — возвращаются они И файлы из всех валидных подпапок (дедуплицированные вместе).
-    /// 3. Если файлов верхнего уровня нет — возвращаются файлы из всех валидных подпапок.
-    /// </summary>
-    private List<string> GetSectionFiles(string sectionPath)
-    {
-        // Check if sectionPath is actually a subfolder inside 01_RVT
-        var parentDir = Path.GetDirectoryName(sectionPath);
-        if (parentDir != null && string.Equals(Path.GetFileName(parentDir), _options.RvtDirectoryName, StringComparison.OrdinalIgnoreCase))
-        {
-            // We're inside a subfolder of 01_RVT, return files from this subfolder
-            try
-            {
-                var subfolderInfo = new DirectoryInfo(sectionPath);
-                var files = CollectRevitFiles(subfolderInfo);
-                return RevitFileDeduplicator.Deduplicate(files);
-            }
-            catch (IOException ex)
-            {
-                logger.LogWarning(ex, "Scan RVT subfolder fail: {SubfolderPath}", sectionPath);
-                return [];
-            }
-            catch (UnauthorizedAccessException ex)
-            {
-                logger.LogWarning(ex, "Access denied: {SubfolderPath}", sectionPath);
-                return [];
-            }
+            return null;
         }
 
-        // Normal case: sectionPath is a section folder containing 01_RVT
-        var rvtDir = Path.Combine(sectionPath, _options.RvtDirectoryName);
-
-        if (Directory.Exists(rvtDir))
+        var validSubfolders = new List<(string Path, List<string> Files)>();
+        foreach (var subDir in candidateSubfolders)
         {
             try
             {
-                var root = new DirectoryInfo(rvtDir);
-                var topLevel = CollectRevitFiles(root);
-                var allFiles = new List<string>(topLevel);
-
-                // Always add files from all valid subfolders
-                var validSubfolders = GetValidSubfolders(sectionPath);
-                allFiles.AddRange(validSubfolders.SelectMany(s => s.Files));
-
-                return RevitFileDeduplicator.Deduplicate(allFiles);
+                var files = CollectRevitFiles(subDir);
+                if (files.Count > 0)
+                {
+                    validSubfolders.Add((subDir.FullName, files));
+                }
+            }
+            catch (DirectoryNotFoundException)
+            {
+                // Подпапку удалили после обхода — показывать нечего.
             }
             catch (IOException ex)
             {
-                logger.LogWarning(ex, "Scan RVT dirInfo fail: {RvtDir}", rvtDir);
-                return [];
+                // Неполный список нельзя отдавать: «Выбрать все» молча пропустит модели.
+                logger.LogWarning(ex, "Scan RVT subfolder fail: {SubfolderPath}", subDir.FullName);
+                return null;
             }
             catch (UnauthorizedAccessException ex)
             {
-                logger.LogWarning(ex, "Access denied: {RvtDir}", rvtDir);
-                return [];
+                logger.LogWarning(ex, "Access denied: {SubfolderPath}", subDir.FullName);
             }
         }
 
-        return [];
+        validSubfolders.Sort(static (a, b) =>
+            StringComparer.OrdinalIgnoreCase.Compare(Path.GetFileName(a.Path), Path.GetFileName(b.Path)));
+
+        var topLevelRaw = sectionMatched.Count > 0 ? sectionMatched : mandatoryOnly;
+        var topLevelFiles = RevitFileDeduplicator.Deduplicate(topLevelRaw);
+
+        var entriesResult = new List<SelectionEntry>(validSubfolders.Count + topLevelFiles.Count);
+        entriesResult.AddRange(validSubfolders.Select(static folder => new SelectionEntry(folder.Path, IsDirectory: true)));
+        entriesResult.AddRange(topLevelFiles.Select(static path => new SelectionEntry(path, IsDirectory: false)));
+
+        var allSelectableFiles = validSubfolders.Count == 0
+            ? topLevelFiles
+            : RevitFileDeduplicator.Deduplicate([.. topLevelRaw, .. validSubfolders.SelectMany(static s => s.Files)]);
+
+        return new SelectionScreenSnapshot(currentPath, SelectionFlow.Level.Files, entriesResult, allSelectableFiles);
     }
+
+    private static bool IsIgnoredSubfolder(string folderName) =>
+        folderName.Contains('#')
+        || folderName.EndsWith("_backup", StringComparison.OrdinalIgnoreCase)
+        || folderName.Equals("Revit_temp", StringComparison.OrdinalIgnoreCase);
 
     private static bool ContainsSectionAcronym(string folderName)
     {
@@ -408,7 +455,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
 
     private static List<string> CollectRevitFiles(DirectoryInfo dirInfo)
     {
-        if (dirInfo.Name.Contains('#'))
+        if (IsIgnoredSubfolder(dirInfo.Name))
         {
             return [];
         }
@@ -418,38 +465,43 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
 
         foreach (var fileInfo in dirInfo.EnumerateFiles("*.rvt", _enumOptions))
         {
-            var name = Path.GetFileNameWithoutExtension(fileInfo.Name);
-
-            if (name.Length is < 10 or > 50)
-            {
-                continue;
-            }
-            if (_rvtBackupFilePattern.IsMatch(name))
-            {
-                continue;
-            }
-            if (fileInfo.Length < _rvtMinFileSizeBytes)
-            {
-                continue;
-            }
-            if (name.EndsWith("detached", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-            if (name.EndsWith("отсоединено", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            if (_rvtSectionPattern.IsMatch(name))
-            {
-                sectionMatched.Add(fileInfo.FullName);
-            }
-
-            mandatoryOnly.Add(fileInfo.FullName);
+            TryAddRevitFile(fileInfo, mandatoryOnly, sectionMatched);
         }
 
         return sectionMatched.Count > 0 ? sectionMatched : mandatoryOnly;
     }
-}
 
+    private static void TryAddRevitFile(
+        FileInfo fileInfo, List<string> mandatoryOnly, List<string> sectionMatched)
+    {
+        var name = Path.GetFileNameWithoutExtension(fileInfo.Name);
+
+        if (name.Length is < 10 or > 50)
+        {
+            return;
+        }
+        if (_rvtBackupFilePattern.IsMatch(name))
+        {
+            return;
+        }
+        if (fileInfo.Length < _rvtMinFileSizeBytes)
+        {
+            return;
+        }
+        if (name.EndsWith("detached", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+        if (name.EndsWith("отсоединено", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        if (_rvtSectionPattern.IsMatch(name))
+        {
+            sectionMatched.Add(fileInfo.FullName);
+        }
+
+        mandatoryOnly.Add(fileInfo.FullName);
+    }
+}

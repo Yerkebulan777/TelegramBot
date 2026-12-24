@@ -37,6 +37,8 @@ public sealed class CommandSelectionHandler(
         Logger.LogDebug("Command selection applied: user={Username} ({UserId}), count={Count}",
             context.Username, context.UserId, session.Selection.PendingCommands.Count);
 
+        await outputService.AnswerCallbackAsync(context, "");
+        // Id не откатываем при сбое: правка могла дойти после тайм-аута, и кнопки файлов должны работать.
         session.FileSelectionMessageId = context.MessageId;
 
         await slashCommandService.RenderSelectionAsync(context.UserId, session, cancellationToken);

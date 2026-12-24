@@ -26,7 +26,7 @@ public static class CommandCatalog
         new(CommandCodes.Vrpack, "Export VRPACK", CallbackPrefixes.Vrpack, CommandGroup.Export),
         new(CommandCodes.Resave, "Resave RVT", CallbackPrefixes.Resave, CommandGroup.Automation),
         new(CommandCodes.MergeDwg, "Merge DWG", CallbackPrefixes.MergeDwg, CommandGroup.Automation),
-        new(CommandCodes.Clash, "Clash (перезапишет NWF)", CallbackPrefixes.Clash, CommandGroup.Automation),
+        new(CommandCodes.Clash, "Clash Detect", CallbackPrefixes.Clash, CommandGroup.Automation),
     ];
 
     private static readonly IReadOnlyDictionary<string, CommandDefinition> _byPrefix =

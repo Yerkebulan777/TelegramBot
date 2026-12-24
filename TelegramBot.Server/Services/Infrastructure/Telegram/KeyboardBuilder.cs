@@ -16,8 +16,11 @@ public sealed class KeyboardBuilder(FileSystemBrowser fileNavigationService)
     public const int SessionsPageSize = 15;
     private const int MaxListButtonTextLength = 64;
 
-    public Task<InlineKeyboardMarkup> GetSelectionKeyboardAsync(UserSession session, CancellationToken cancellationToken = default) =>
-        fileNavigationService.GetSectionsViewAsync(session, session.Selection.CurrentPath, cancellationToken);
+    public Task<SelectionScreenSnapshot?> LoadSelectionScreenAsync(UserSession session, CancellationToken cancellationToken = default) =>
+        fileNavigationService.LoadSelectionScreenAsync(session.RootPath, session.Selection.CurrentPath, cancellationToken);
+
+    public static InlineKeyboardMarkup BuildSelectionKeyboard(UserSession session, SelectionScreenSnapshot snapshot) =>
+        FileSystemBrowser.BuildSelectionKeyboard(session, snapshot);
 
     public InlineKeyboardMarkup GetCommandKeyboard(CommandGroup group, UserSession session)
     {

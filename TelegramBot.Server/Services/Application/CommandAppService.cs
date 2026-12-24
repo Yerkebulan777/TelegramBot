@@ -65,12 +65,15 @@ public sealed class CommandAppService(
     public async Task HandleCallbackAsync(CallbackQuery callback, CancellationToken cancellationToken = default)
     {
         CallbackContext? context = null;
+        var callbackAnswered = false;
         try
         {
             var userId = callback.From.Id;
             var username = callback.From.Username ?? callback.From.FirstName;
 
-            if (!await TryAdmitAsync(userId, username))
+            var (admitted, answered) = await TryAdmitCoreAsync(userId, username, callbackQueryId: callback.Id);
+            callbackAnswered = answered;
+            if (!admitted)
             {
                 return;
             }
@@ -121,7 +124,7 @@ public sealed class CommandAppService(
         }
         finally
         {
-            if (context?.CallbackAnswered != true)
+            if (!callbackAnswered && context?.CallbackAnswered != true)
             {
                 await outputService.AnswerCallbackAsync(callback.Id, "");
             }
@@ -129,10 +132,23 @@ public sealed class CommandAppService(
     }
 
     /// <summary>Общие входные гейты для сообщений и коллбэков: rate limit, список доступа, анонимность.</summary>
-    private async Task<bool> TryAdmitAsync(long userId, string? username, bool canClaimAdministration = false)
+    private async Task<bool> TryAdmitAsync(long userId, string? username, bool canClaimAdministration = false) =>
+        (await TryAdmitCoreAsync(userId, username, canClaimAdministration)).Admitted;
+
+    private async Task<(bool Admitted, bool CallbackAnswered)> TryAdmitCoreAsync(
+        long userId, string? username, bool canClaimAdministration = false, string? callbackQueryId = null)
     {
         if (!rateLimiter.IsAllowed(userId, out var shouldNotify))
         {
+            logger.LogWarning("Rate limit exceeded: user={UserId}", userId);
+            var callbackAnswered = false;
+            if (callbackQueryId is not null)
+            {
+                await outputService.AnswerCallbackAsync(
+                    callbackQueryId, "⚠️ Слишком много запросов. Подождите немного.");
+                callbackAnswered = true;
+            }
+
             if (shouldNotify)
             {
                 _ = await messageTrackingService.TrackAsync(
@@ -140,14 +156,15 @@ public sealed class CommandAppService(
                         "⚠️ Слишком много запросов. Пожалуйста, подождите немного."),
                     sessionManager.GetOrCreateSession(userId), TrackedMessageKinds.Temporary);
             }
-            return false;
+
+            return (false, callbackAnswered);
         }
 
         // Безликий аккаунт отсекается до назначения администратора и до «Нет доступа».
         if (string.IsNullOrWhiteSpace(username))
         {
             await RejectAnonymousAsync(userId);
-            return false;
+            return (false, false);
         }
 
         var allowedUserIds = botOptions.Value.AllowedUserIds;
@@ -160,10 +177,10 @@ public sealed class CommandAppService(
                 outputService.SendMessageAsync(userId,
                     $"Нет доступа. Ваш Telegram ID: {userId} — передайте его администратору."),
                 sessionManager.GetOrCreateSession(userId), TrackedMessageKinds.Temporary);
-            return false;
+            return (false, false);
         }
 
-        return true;
+        return (true, false);
     }
 
     /// <summary>
