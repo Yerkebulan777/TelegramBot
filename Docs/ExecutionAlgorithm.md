@@ -1,122 +1,151 @@
 # Алгоритм выполнения команд
 
-Server → PostgreSQL → Worker → Telegram. SQL — `TelegramBot.Data/Sql/`.
-
 ```text
-Telegram → Session + Commands (1 tx)
-→ Worker poll → claim → TaskFile/ResultFile → Done/retry/Failed
+Telegram → Session + Commands (1 tx) → Worker: claim → TaskFile/ResultFile → Done/retry/Failed
 → NotificationOutbox → Server отправляет итог
 ```
 
 ## 0. Старт Server
 
-`DatabaseInitializerService` создаёт схему в фоне с retry (не блокирует старт процесса) и выставляет `SchemaReadyGate`. Кластер/БД на установке — `PostgresConnectionCheck ensure` + Docker Desktop. Трей и health check стартуют сразу; polling Telegram, outbox, cleanup и очередь Worker ждут схему. `SoftDeleteLegacyCancelled` выполняется до `CHECK` на `Commands.Status`.
+`DatabaseInitializerService` создаёт схему в фоне с retry и открывает `SchemaReadyGate`; polling Telegram, outbox, cleanup и очередь Worker ждут его, трей и health check — нет. `SoftDeleteLegacyCancelled` выполняется до `CHECK` на `Commands.Status`. `SetMyCommands` повторяется до успеха, чтобы недоступный Telegram не ронял хост. БД при установке готовит `PostgresConnectionCheck ensure`.
 
-Иконка в трее (`ServerTrayHostedService`): процесс жив. Раз в 15 с `ServerHealthCheckService` проверяет PostgreSQL (`SELECT 1`) и Telegram (`getMe`). Серый — ещё проверка, зелёный — оба ок, жёлтый — одно недоступно, красный — оба. `SetMyCommands` при старте тоже retry, чтобы недоступный Telegram не ронял хост.
-
-`TelegramBotHostedService` принимает до 200 незавершённых обновлений суммарно: в канале, в очередях пользователей и в обработке. Когда все места заняты, polling ждёт освобождения места. Обновления одного пользователя обрабатываются в порядке поступления. Для разных пользователей одновременно работают до 10 обработчиков.
+`TelegramBotHostedService` держит до 200 незавершённых обновлений (канал, очереди пользователей, обработка), дальше polling ждёт. Обновления одного пользователя — по порядку поступления, разных — до 10 параллельно.
 
 ## 1. Создание задания
 
-Выбор разделов: клик по разделу ставит/снимает отметку (снятие убирает уже выбранные в нём файлы), «Выбрать все» отмечает все разделы. «Подтвердить» открывает отмеченные разделы по одному в алфавитном порядке; кнопка показывает «Далее (n/m)», пока впереди есть разделы, последний раздел отправляет задание. «Назад» с файлов сбрасывает очередь.
+**Выбор:** проект → разделы → файлы. Клик по разделу ставит/снимает отметку (снятие убирает выбранные в нём файлы), «Выбрать все» отмечает все. «Подтвердить» открывает отмеченные разделы по одному по алфавиту (кнопка «Далее (n/m)»), последний отправляет задание. «Назад» с файлов сбрасывает очередь разделов. Модели берутся из `01_PROJECT/{раздел}/01_RVT`: `.rvt` от 50 MiB; подпапки с `#`, `*_backup`, `Revit_temp` пропускаются.
 
-При подтверждении бот показывает «Обрабатываю выбор…». На ответ о нажатии отводится 3 с. Если Telegram отклонил ответ, обработка продолжается. Кнопка содержит токен текущей папки, поэтому повторное нажатие с предыдущего экрана не пропускает раздел. Если переход не удалось отобразить, бот возвращает выбор к предыдущему экрану и предлагает повторить подтверждение. Предупреждение о пустом выборе сохраняет команды.
+**Экран:** снимок текущего экрана (`UserSession.CurrentSelectionScreen`) переиспользуется для отметок и «Выбрать все» без обращения к SMB; переход между папками и отправка читают диск заново. Таймаут SMB 15 с или ошибка доступа: клавиатура не затирается, изменение откатывается, пользователь получает предупреждение.
 
-`FileSystemBrowser`: при открытии уровня `01_RVT` папка сканируется за один проход; подпапки с `#`, `*_backup` и `Revit_temp` пропускаются. Снимок текущего экрана (`UserSession.CurrentSelectionScreen`) переиспользуется для переключения разделов/файлов и «Выбрать все» в пределах активного экрана без повторного обращения к SMB; при переходе между папками и при отправке задания выполняется свежее чтение с диска. При таймауте SMB (15 с) или ошибке доступа загрузчик возвращает `null`: бот не затирает текущую клавиатуру, откатывает изменение выбора/навигации и сообщает о сбое.
+**Подтверждение:** бот показывает «Обрабатываю выбор…»; на ответ о нажатии — 3 с, отказ Telegram обработку не прерывает. Кнопка несёт токен папки, поэтому повторное нажатие с прошлого экрана не пропускает раздел. Не отрисовался переход — выбор возвращается к прежнему экрану. Предупреждение о пустом выборе сохраняет команды.
 
-Перед постановкой задания `FileExistence` проверяет файлы через общую для Server очередь: до 8 активных вызовов `File.Exists` и до 80 ожидающих проверок. Тайм-аут 3 с на файл включает ожидание в очереди. При переполнении или тайм-ауте файл пропускается. Просроченные проверки из очереди пропускаются при извлечении, а начатый вызов занимает слот до возврата из `File.Exists`.
+**Проверка файлов** (`FileExistence`, общая SMB-очередь Server): до 8 одновременных вызовов и 80 ожидающих, 3 с на файл вместе с очередью. При переполнении или таймауте файл пропускается; просроченные проверки не выполняются, начатый вызов держит слот до возврата.
 
-`CommandSubmissionService`: перед постановкой в очередь проверяет актуальность экспорта для команд экспорта (`PDF`, `DWG`, `NWC`, `DATA`, `IFC`, `VRPACK`) через общую SMB-очередь `FileExistence` (8 глобальных воркеров, 3 с на проверку, общий бюджет 15 с на отправку; время изменения `.rvt` читается один раз на файл). Файлы с активными командами (`pending`/`processing`) и `DATA` для моделей без не удалённой записи `Done` + `ExportFolder` у пользователя не пропускаются на Server (чтобы не конфликтовать с текущим экспортом и не блокировать `/ask`). Остальные актуальные пары в очередь не ставятся и сразу выводятся в ответе `SlashCommandService` (`BuildAllUpToDateMessage` или `BuildUpToDateMessage` перед запуском неактуальных; длинные ответы ограничиваются `ClampForTelegram` по лимиту Telegram). `RESAVE`, `MERGEDWG` и `SubmitRerunAsync` ставятся в очередь без предпроверки на Server (для экспортов Worker перед запуском Revit всё равно выполняет авторитетную проверку). В одной транзакции — user-level `pg_advisory_xact_lock(UserQueue, hashtext(UserId))`, пересчёт дневного лимита, затем `Sessions` + вставка оставшихся пар команд×файлов.
+**Актуальность** (`CommandSubmissionService`): экспорты (`PDF`, `DWG`, `NWC`, `DATA`, `IFC`, `VRPACK`) проверяются через ту же очередь — 3 с на проверку, 15 с на всю отправку, время `.rvt` читается один раз; непроверенное уходит в очередь. Не пропускаются на Server файлы с командами `pending`/`processing` (конфликт с идущим экспортом) и `DATA` без неудалённой `Done` с `ExportFolder` у этого пользователя (иначе `/ask` не заработает). Остальные актуальные пары не ставятся и перечисляются в ответе (обрезается под лимит Telegram). `RESAVE`, `MERGEDWG` и повтор из `/status` ставятся без предпроверки: экспорт ещё раз проверяет Worker.
 
-`ON CONFLICT (CommandText, FilePath) WHERE Status IN ('pending','processing') DO NOTHING` — глобально по активным парам. Все пропущены → rollback. Частичный skip → `FilesAmount` только по добавленным. Для пропусков показывается снимок прежней команды (до 8 деталей).
+**Постановка** — одна транзакция: `pg_advisory_xact_lock(UserQueue, hashtext(UserId))` → пересчёт дневного лимита → `Sessions` + пары команда×файл. `ON CONFLICT (CommandText, FilePath) WHERE Status IN ('pending','processing') DO NOTHING`: активная пара уникальна глобально. Все пропущены → rollback; часть → `FilesAmount` только по добавленным, по пропущенным показываются прежние команды (до 8).
 
-Priority (меньше = раньше): PDF/DWG (1) → NWC (2) → IFC/RESAVE (3) → DATA/VRPACK (4) → остальное (5).  
-`Partition = "file:" + md5(lower(FilePath))` — одна команда на partition.
+Priority (меньше — раньше): PDF/DWG 1 → NWC 2 → IFC/RESAVE/CLASH 3 → DATA/VRPACK 4 → прочее 5. `Partition` — ADR-006.
 
-`CLASH` (ADR-017): один `Partition = "command:CLASH"` на всю очередь. Вместе с ним в то же задание ставится `NWC` для файлов без свежего экспорта; `ClaimAndReturn` не выдаёт `CLASH`, пока у RVT этого проекта есть `NWC` в `pending`/`processing`. Если `NWC` этого задания завершился `Failed`, `CLASH` получает `Failed` без запуска Navisworks. Повтор из `/status` снова ставит `NWC` и `CLASH` с тем же `ModelPaths`.
+**CLASH** (ADR-017): `Partition = "command:CLASH"` на всю очередь. В то же задание ставится `NWC` для файлов без свежего экспорта; claim не выдаёт `CLASH`, пока у RVT этого проекта есть `NWC` в `pending`/`processing`. Если `NWC` этого задания `Failed`, `CLASH` получает `Failed` без запуска Navisworks. Повтор из `/status` снова ставит `NWC` и `CLASH` с тем же `ModelPaths`.
 
-Корень: `RuntimeSettings.root_path` (+ admin user id). Admin — строка `root_path_admin_user_id`: пока её нет и `AllowedUserIds` пуст, её занимает первый написавший боту в личку — автоматически, без подтверждения (`TryAdmitAsync` → `RootPathDataService.TryClaimAdministrationAsync`: `INSERT … ON CONFLICT DO NOTHING` + чтение записанного значения; ADR-016). `TelegramBot:AdminUserId` главнее: Server при каждом старте переносит значение в `RuntimeSettings`. Пока admin не назначен, смену корня запрещает всем fail-closed; отправивший путь админом не становится. Ошибка чтения admin → отказ смены корня (fail-closed). Буква диска/`UNC` → `UncPathResolver`; в Telegram UNC не показывается. Снимок пишется в `Commands.RootPath`. `RootPathSetup` кладёт заявку на 30 мин; активный путь меняет только подтверждение admin в `/help`.
+**Корень и администратор:** `RuntimeSettings.root_path` и `root_path_admin_user_id`. Пока администратора нет и `AllowedUserIds` пуст, `TryAdmitAsync` → `RootPathDataService.TryClaimAdministrationAsync` отдаёт место первому написавшему в личку (`INSERT … ON CONFLICT DO NOTHING` + чтение записанного; ADR-016). Не назначают: callback, сообщение старше 5 минут, пустой профиль, ошибка БД. `TelegramBot:AdminUserId` Server переносит в БД при каждом старте. Без администратора или при ошибке его чтения смена корня запрещена всем; отправивший путь админом не становится. Букву диска/UNC разбирает `UncPathResolver`, UNC в Telegram не показывается. Снимок корня — `Commands.RootPath`. `RootPathSetup` кладёт заявку на 30 мин, активный путь меняет только подтверждение admin в `/help`.
 
 ## 2. Claim
 
-Цикл: lease cleanup (по `CleanupIntervalSeconds`) → drain → пауза `FallbackPollingIntervalSeconds` (default 1; 0 = 1).
+Цикл Worker: lease cleanup (раз в `CleanupIntervalSeconds`) → claim → пауза `FallbackPollingIntervalSeconds` (1 с; 0 = 1). Worker на БД один (advisory lock): PID машинно-локален.
 
-`availableSlots = MaxConcurrentCommands - running`. Claim: `pending` с наступившим `NextRetryAt`, без partition в `processing`, `FOR UPDATE SKIP LOCKED` + partition advisory lock. Сортировка: Priority, CreatedAt, CommandId.
+Берётся не больше `MaxConcurrentCommands − running`: `pending` с наступившим `NextRetryAt`, без `processing` в своей partition; `FOR UPDATE SKIP LOCKED` + partition advisory lock; порядок Priority, CreatedAt, CommandId.
 
-Аварийная lease: `ProcessTimeoutMinutes + 5` (185 мин). PID записывается только для текущей lease и сбрасывается при claim, возврате в `pending` и истечении lease. Штатный shutdown Worker после kill дерева возвращает claimed `processing` в `pending` (`NextRetryAt` ≈ now+15 с, `RetryCount` не растёт). После жёсткого рестарта (`/end`/crash) cleanup проверяет PID при каждом тике, начиная со старта. Для мёртвого процесса PostgreSQL сверяет lease, PID и остаток retry в одном переходе (`RetryCount` +1, `NextRetryAt` ≈ now). Команды в `TrackedCommandIds` пропускаются. Живой процесс может завершить команду, а lease-таймаут закрывает зависшие команды и применяет poison-guard при исчерпании retry.
+Lease = `ProcessTimeoutMinutes + 5` (185 мин). PID пишется только под текущей lease и сбрасывается при claim, возврате в `pending` и истечении.
+
+Восстановление:
+
+- **shutdown:** kill дерева процессов (30 с) → команды в `pending`, `NextRetryAt` +15 с, `RetryCount` не растёт; lease живого процесса не освобождается;
+- **жёсткий рестарт** (`/end`, crash): каждый cleanup, начиная со старта, проверяет PID. Мёртвый процесс → `pending` сразу, `RetryCount` +1; один SQL-переход сверяет lease, PID и остаток retry. Свои команды (`TrackedCommandIds`) пропускаются;
+- живой осиротевший процесс не трогаем: он может успеть записать ResultFile. Истёкшая lease закрывает зависшие команды, после исчерпания retry — `Failed` (poison guard).
 
 ## 3. Подготовка и запуск
 
-`CommandPreparer`: конфиг, валидация FilePath по снимку RootPath, проверка актуальности экспорта для Revit-команд (`PDF`, `DWG`, `NWC`, `DATA`, `IFC`, `VRPACK`), resolve Revit/AutoCAD.  
-`ExportOutputFreshness` (адаптировано из `RevitBIMFusion`): непустые выходные файлы (для `DATA` — `.md` и `.txt`, для `DWG` — набор `*.dwg` по манифесту `.rbf-dwg-export-complete`) новее исходного `.rvt` и моложе 30 дней; если экспорт актуален на момент запуска Worker, Worker завершает команду со статусом `Done`, `ExportFolder` и `IsUpToDate = TRUE`, не создавая `TaskFile` и не запуская Revit (`RESAVE` и `MERGEDWG` выполняются всегда).  
-`CommandHandoff` готовит запрос и читает ответ плагина. Revit получает путь к проверенному по XSD TaskFile через `REVITBIMFUSION_TASK_FILE` и запускается с `/language RUS`. `MERGEDWG` использует `.scr` и status JSON с FileShare и retry чтения. Старт Revit и AutoCAD — через `ProcessLaunchGate` (`CommandTraits.GetLaunchGate`; ≥ 15 с между глобальными `Process.Start()` одного продукта, состояние — `ProcessLaunchState`). Прочие команды — сразу. Статус уже `processing` во время ожидания gate.
+1. Сохранённый ResultFile или status JSON прошлой попытки применяется без нового запуска.
+2. `CommandPreparer`: конфиг, `FilePath` внутри снимка RootPath, для `CLASH` — список моделей и отсутствие `Failed` NWC, актуальность экспорта, путь к Revit/AutoCAD.
+3. `ExportOutputFreshness` (из `RevitBIMFusion`): выходные файлы непустые, новее `.rvt` и моложе 30 дней (`DATA` — `.md` и `.txt`; `DWG` — все `*.dwg` по манифесту `.rbf-dwg-export-complete`). Актуально → `Done`, `ExportFolder`, `IsUpToDate = TRUE`, без TaskFile и Revit. `RESAVE`, `MERGEDWG`, `CLASH` выполняются всегда.
+4. `CommandHandoff`: Revit получает проверенный по XSD TaskFile через `REVITBIMFUSION_TASK_FILE` и стартует с `/language RUS`; `CLASH` — `CLASHMANAGER_TASK_FILE`; `MERGEDWG` — `.scr` и status JSON.
+5. Старт Revit и AutoCAD — через `ProcessLaunchGate` (≥ 15 с между `Process.Start()` одного продукта, состояние в `ProcessLaunchState`); во время ожидания команда уже `processing`. Таймаут `ProcessTimeoutMinutes` идёт от фактического старта.
 
 ## 4. Результат
 
-`ProcessRunner` управляет внешним процессом. `CommandOutcome` применяет исход к текущей lease, выбирает retry или финальный статус и разрешает очистку файлов обмена после успешной записи.
+`ProcessRunner` управляет процессом (stdout/stderr — до 64 KiB), `CommandOutcome` применяет исход к текущей lease.
 
 | Условие | Итог |
 |---|---|
-| `status=done` | `Done` |
-| `done` + `warningMessage` | `Done`; warning → `ErrorMessage` |
-| plugin `failed` | permanent `Failed`; исключение: Revit `InternalException` + `OpenAndActivateDocument` при RetryCount=0 → один retry через 10 с |
-| `cancelled` | `Failed`, без retry |
-| invalid XML / schema | permanent `Failed` |
-| ResultFile sharing/IO после retry чтения | retry policy |
-| Revit без ResultFile | retry policy |
-| `MERGEDWG` status JSON `success=true` | `Done` |
-| `MERGEDWG` status JSON `success=false` / битый JSON | permanent `Failed` |
-| `MERGEDWG` status отсутствует / sharing после retry | retry / permanent по exit |
-| `CLASH` без ResultFile, в том числе при exit 0 | retry |
-| wrapper без ResultFile, exit 0 / ≠0 | `Done` / retry / permanent |
-| timeout | kill; если плагин уже записал успех — `Done`, иначе `Failed` без retry |
+| `status=done` | `Done`; `warningMessage` → `ErrorMessage` |
+| plugin `failed` | `Failed` без retry; Revit `InternalException` в `OpenAndActivateDocument` при `RetryCount=0` → один retry через 10 с |
+| `cancelled` | `Failed` без retry |
+| invalid XML / schema | `Failed` без retry |
+| ResultFile не читается (sharing/IO) после retry чтения | §5 |
+| Revit или `CLASH` без ResultFile, даже при exit 0 | §5 |
+| `MERGEDWG` `success=true` | `Done` |
+| `MERGEDWG` `success=false` или битый JSON | `Failed` без retry |
+| `MERGEDWG`: status нет или не читается | §5 |
+| прочая команда без ResultFile | exit 0 → `Done`, иначе §5 |
+| timeout | kill; плагин успел записать успех → `Done`, иначе `Failed` без retry; процесс не убит → остаётся `processing` |
 
-stdout/stderr: 64 KiB capture. После `WaitForExitAsync` sync `WaitForExit` ограничен 10 с (drain redirected pipes); таймаут → kill дерева. После записи исхода Worker удаляет файлы запроса и ответа используемого протокола. После Revit каталог `RBF-{GUID}` под `%TEMP%` убирает `RevitTemporaryDirectoryCleaner`. При ошибке записи БД файлы запроса и ответа сохраняются, Worker отпускает lease в `pending` (`NextRetryAt` ≈ now+15 с). Следующий claim сначала проверяет сохранённый ResultFile или status JSON. Валидный ответ обрабатывается без нового `Process.Start`. При подготовке свежего запроса оставшийся ответ переносится в `.previous`.
+После записи исхода Worker удаляет файлы запроса и ответа, а после Revit `RevitTemporaryDirectoryCleaner` убирает `%TEMP%\RBF-{GUID}`.
 
-Финальный статус: до 4 попыток записи (паузы 2/4/8 с) в одной tx с session lock + outbox при последней команде. Исчерпание → `CommandPersistenceException` (не BIM-retry).
+Финальный статус пишется до 4 раз (паузы 2/4/8 с) одной транзакцией под lock задания, вместе с outbox для последней команды. Неудача → `CommandPersistenceException` (не BIM-retry): файлы сохраняются, команда возвращается в `pending` с `RetryCount` +1 и паузой как при retry, следующий claim применяет сохранённый ответ. При подготовке свежего запроса оставшийся ответ переносится в `.previous`.
 
 ## 5. Retry
 
-Permanent: plugin failed/cancelled (кроме open-retry выше), schema/invalid XML, битый MERGEDWG JSON, permanent exit codes, missing/invalid file or path, unsupported command, timeout. ACL/UNC/`UnauthorizedAccessException` / access denied — transient, как retry policy. Сбой подготовки при недоступной корневой папке (обрыв сети) — тоже transient, а не missing file.  
-Transient: `RetryDelayBaseSeconds × 2^RetryCount + jitter`; после `MaxRetries` → `Failed`. Следующий poll подбирает по `NextRetryAt`.  
-Между попытками команда в `pending` с будущим `NextRetryAt`, `StartedAt` очищен, процесса нет. При defaults (60 с, 5 попыток) пауз суммарно ≈ 31 мин; в сообщении о пропущенных дублях такая команда показана как «ожидает запуска».  
-`ScheduleRetry` и terminal `UpdateStatus` — только `Status='processing'` и `Lease` claim'а; иначе no-op.
+- **Без retry:** plugin failed/cancelled (кроме open-retry), invalid XML/schema, битый `MERGEDWG` JSON, отсутствующий или недопустимый файл/путь, неизвестная команда, timeout. Прочие ошибки делит `CommandOutcome.IsPermanentFailure` по типу исключения и тексту.
+- **С retry:** остальное, в том числе ACL/UNC/access denied и подготовка при недоступной корневой папке (обрыв сети — это не missing file).
+
+Пауза `RetryDelayBaseSeconds × 2^RetryCount + jitter`; после `MaxRetries` → `Failed`. Между попытками команда `pending` с будущим `NextRetryAt`, без `StartedAt` и процесса (в сообщении о дублях — «ожидает запуска»). Defaults 60 с и 5 попыток — около 31 мин пауз. `ScheduleRetry` и terminal `UpdateStatus` пишут только при `Status='processing'` и своей `Lease`, иначе no-op.
 
 ## 6. Завершение и доставка
 
-Terminal transition и lease-Failed — один session advisory lock: статус → при отсутствии активных команд + Done/Failed → `CompletionNotified` + одна запись `session_completed`.
+Terminal-переход и lease-`Failed` идут под одним lock задания: статус → если активных команд нет и есть `Done`/`Failed` → `CompletionNotified` + одна запись `session_completed`. `session_started` пишется при первом запуске процесса и подавляется, если задание уже закончено или удалено.
 
-`NotificationSenderService`: poll 3 с, sender advisory lock, до 20 событий/цикл, lease 5 мин. Раз в минуту — recover до 100 сессий без outbox и requeue `session_completed` со статусом `failed` (не чаще чем раз в 15 мин, пока `Attempts` < 20). Telegram timeout 30 с; 429 → `retry_after` под общей блокировкой; transient → `NextAttemptAt` (до 300 с); 400/403 → failed. Ack + tracking — одна tx (at-least-once); ack повторяется до 5 раз, затем событие переотправляется после lease. Окно дубля: процесс упал после accept Telegram и до `MarkSent` — повтор той же записи outbox; идемпотентный ключ в текст не вставляем.
+`NotificationSenderService`: poll 3 с, sender advisory lock, до 20 событий за цикл, lease 5 мин. Раз в минуту создаёт пропущенные `session_completed` (до 100 сессий) и возвращает в очередь `failed` (не чаще раза в 15 мин, пока `Attempts` < 20, сессия не `Deleted`).
 
-`CompletionMessageFormatter` — Telegram HTML (`ParseMode.Html`, динамический текст экранируется) для любого итога: код команды, проект, полный путь папки экспорта успешных команд в `<code>` (копируется тапом/кликом), имена файлов, затем `выполнено без ошибок` / `есть ошибки` / `есть предупреждения` (или `файл уже актуален` / `файлы уже актуальны`, если все команды сессии закрыты Worker по `IsUpToDate`). При сбое — `Ошибка:` и причина по файлу; warning плагина — `Предупреждение:`; частично пропущенные Worker по актуальности команды — `Уже актуален:` / `Уже актуальны:`. Перевод типовых причин только при отображении; UNC в причине сжимается до имени файла.
+Telegram: таймаут 30 с; 429 → ждать `retry_after`, не отпуская lock; 400/403 → `failed`; прочее → `NextAttemptAt` (до 300 с). Ack и tracking — одна транзакция (at-least-once, ADR-005); ack повторяется до 5 раз, затем событие уйдёт повторно после lease.
 
-## 7. Cleanup и shutdown
+`CompletionMessageFormatter` — Telegram HTML, динамический текст экранируется: команды, проект, папки экспорта успешных команд в `<code>` (копируются тапом), имена файлов; `выполнено без ошибок` / `есть ошибки` / `есть предупреждения` с длительностью и сводкой плагина, или `файл уже актуален` / `файлы уже актуальны`, если все команды закрыты по `IsUpToDate`; затем `Ошибка:`, `Предупреждение:` с причиной по файлу и `Уже актуален:` / `Уже актуальны:`. Типовые причины переводятся и пути в них сокращаются только при отображении. Отчёты Excel `CLASH` отправляются следом (ADR-017).
 
-- Lease recovery → pending или Failed + outbox  
-- Process monitor + DialogDismisser (kill только через ProcessRunner; заголовок «Revit» не матчится как произвольный диалог)  
-- Soft-delete сессий старше `CompletedSessionRetentionDays`, кроме тех, где `session_completed` ещё `pending`/`processing` (requeue failed outbox ждёт 15 мин и требует `s.Status != 'Deleted'`); строки Deleted старше retention+60 дней Worker физически удаляет в том же цикле (outbox → tracked → commands → sessions)
-- История `/status`: 15 последних команд на пользователя. Более старые `Done`/`Failed` помечаются `Deleted` в той же транзакции, что и загрузка списка, и тем же циклом cleanup; пустая после этого сессия тоже `Deleted`, её tracked-сообщения получают `DeleteAfter=NOW`. Сессия, где есть `pending`/`processing`, и сессия с `session_completed` не в `sent` не обрезаются совсем — итоговый отчёт видит все файлы  
-- Telegram cleanup: Kind (interface/temporary/completion/job_status); interactive ставит `DeleteAfter=NOW` для устаревшего UI, кроме `completion`; итог сессии (успех и ошибка) пишется как `temporary` и снимается следующим сообщением или колбэком, иначе 24 ч; прочий `temporary` — иначе 5 мин; остальной UI — 24 ч; цикл каждую минуту, batch 500, пакеты Telegram до 100; после `MaximumDeletionAgeHours` (47) — удаление только tracking-записи. Soft-delete сессии (вручную и retention) в той же транзакции ставит её tracked-сообщения, включая completion, на `DeleteAfter=NOW` и сразу зовёт Telegram; строка трекинга снимается только после подтверждения. Уже удалённые сессии и доставленные итоги со старым Kind=`completion` догоняются при инициализации схемы  
-- Soft-delete команд и сессий не трогает `processing`; `/status` list/count/details/delete только с `UserId`  
-- Worker shutdown: stop loops → process-tree kill (30 с) → release claimed leases в `pending` (`NextRetryAt` +15 с)  
+## 7. Cleanup
 
-## 8. Rerun из /status
+**Процессы.** Process monitor + `DialogDismisser` закрывают диалоги Revit; если не вышло, kill делает только `ProcessRunner`. Заголовок «Revit» не считается произвольным диалогом.
 
-Список `/status` загружается одним запросом с фильтром и `UserId` после обрезки истории до 15 команд. Постраничной навигации списка сессий нет. Кнопка удаления (сессия, команда, тип) пишет soft-delete в БД и только после этого обновляет сообщение.
+**Сессии** (Worker, раз в `CleanupIntervalSeconds`): soft-delete старше `CompletedSessionRetentionDays` (30), кроме сессий с `pending`/`processing` командами или `session_completed` в `pending`/`processing`. `Deleted` старше retention+60 дней удаляются физически (outbox → tracked → commands → sessions). Retention ≤ 0 отключает оба шага.
 
-`RERUNCMD` → новый Session/Command/CorrelationId, `RetryCount=0`. Авто-retry продолжает ту же строку. Список и действия `/status` — только сессии вызывающего `UserId`.
+**История `/status`:** 15 последних команд на пользователя. Более старые `Done`/`Failed` помечаются `Deleted` в транзакции загрузки списка и тем же циклом cleanup; опустевшая сессия тоже `Deleted`, её сообщения получают `DeleteAfter=NOW`. Сессии с `pending`/`processing` или с `session_completed` не в `sent` не обрезаются, чтобы итог видел все файлы.
 
-В деталях сессии показываются ошибки и предупреждения по файлам, включая последнюю ошибку при автоматическом повторе; первая строка причины (до 200 символов) — по кнопке файла. Во вкладке типа команды можно выбрать несколько завершённых файлов и повторить их одним заданием. Лимит и проверка активных дублей применяются как при обычной постановке в очередь; выбранные команды должны иметь одинаковые корень и приоритет.
+**Сообщения Telegram** (`TrackedMessageCleanupService`): раз в минуту, batch 500, пакеты до 100.
+
+- Итог задания (успех и ошибка) — `temporary`: снимается следующим сообщением или callback, иначе через 24 ч.
+- `job_status`: «поставлено в очередь» и «запущено» — до доставки итога, но не дольше 24 ч и 5 мин соответственно.
+- Прочий `temporary` — 5 мин, остальной UI — 24 ч; устаревший UI interactive cleanup ставит на `DeleteAfter=NOW`.
+- После `MaximumDeletionAgeHours` (47) удаляется только tracking-запись.
+- Soft-delete сессии (вручную или retention) в той же транзакции ставит все её сообщения на `DeleteAfter=NOW` и сразу зовёт Telegram; строка снимается после подтверждения. Уже удалённые сессии и старые итоги с Kind `completion` догоняются при инициализации схемы.
+
+## 8. /status и повтор
+
+Список загружается одним запросом с фильтром после обрезки истории. Удаление (сессия, команда, тип) сначала пишет soft-delete, потом обновляет сообщение; `processing` не трогает. Список, счётчики, детали и действия — только по своему `UserId`.
+
+В деталях — ошибки и предупреждения по файлам, включая последнюю ошибку при автоповторе; первая строка причины (до 200 символов) — по кнопке файла.
+
+`RERUNCMD` → новые Session/Command/CorrelationId, `RetryCount=0` (автоповтор продолжает ту же строку). Во вкладке типа команды можно повторить несколько завершённых файлов одним заданием: лимит и проверка дублей как обычно, корень и приоритет должны совпадать.
+
+## 9. Очистка проекта
+
+Кнопка в `/automation`, только администратор корня (не назначен или не читается → отказ). Обход и удаление идут в фоне Server (ADR-015); второй запуск того же проекта отклоняется.
+
+**Даты.** Для каждого раздела `01_PROJECT` — средняя дата изменения `*.rvt` из `01_RVT` (без копий `имя.0001.rvt`, папок `#` и `*_backup`, разделов, защищённых по имени). Дата проекта — самая поздняя из средних.
+
+| Что удаляется | Откуда | Условие |
+|---|---|---|
+| `.dwg` | `02_DWG` раздела | старше даты проекта − 9 мес |
+| `.pdf` | `03_PDF` раздела | то же |
+| `.nwc` | все папки `01_PROJECT` и корень | старше средней даты своего раздела, без вычета 9 мес; раздел без моделей и корень — даты проекта |
+| все файлы | `07_IFC`, `08_DATA` раздела | всегда |
+| `*.bat`, `Thumbs.db`, `desktop.ini`, `.DS_Store`, файлы с системным атрибутом (кроме `.rvt`) | все папки `01_PROJECT` и корень, включая `01_RVT` и защищённые | всегда |
+
+Прочие форматы остаются, reparse points не обходятся. Нет моделей нигде → по датам ничего не удаляется. Раздел, где `01_RVT` читается не полностью, в расчёт не входит, и его `.nwc` остаются: своя дата неизвестна.
+
+**Защищённые папки** на любом уровне, в том числе внутри `07_IFC` и `08_DATA`: `#…`, `*_backup`, с «РАСЧЕТ»/«РАСЧЁТ», «ДУП» или «Корректировк» в имени, со словом «ответ»/«ответы», после которого нет буквы («Ответвления» не защищены). Из них удаляется только служебное (последняя строка таблицы).
+
+**Подтверждение.** Сначала администратору уходит отчёт-файл: всё удаляемое и дубликаты (SHA-256 среди файлов одного размера в `02_DWG`, `03_PDF`, `05_NWC`, `07_IFC`, `08_DATA` незащищённых разделов; из-за совпадения ничего не удаляется; сверка идёт несколько минут). Без доставленного отчёта кнопки нет. Предпросмотр показывает дату проекта, порог и средние даты разделов. Кнопка действует 5 минут; план строится заново и выполняется, только если совпал с показанным по путям, размерам и датам (отпечаток в callback; `Thumbs.db`, `desktop.ini`, `.DS_Store` не в счёт). Файл, изменившийся перед самым удалением, пропускается; повторный запуск после сбоя доудаляет остаток. Опустевшие папки `07_IFC`/`08_DATA` убираются.
 
 ## Статусы и locks
 
-`pending` → `processing` → `Done`/`Failed`. `Deleted` — скрытие/retention. Soft-delete `processing` запрещён.  
-Advisory locks (ключи в `AdvisoryLockIds`): 1-arg — lease cleanup `1234567`, outbox `1234569`, AutoCAD launch `1234570`, Revit launch `1234571`, WorkerProcess `1234575` (единственный Worker на БД); 2-arg — partition claim `(1234568, hashtext)`, completion `(1234570, SessionId)` (та же цифра, что AutoCAD, другая арность), user queue `(1234572, hashtext(UserId))`. Polling; LISTEN/NOTIFY не используется.
+`pending` → `processing` → `Done`/`Failed`. `Deleted` — скрытие и retention; `processing` не удаляется.
+
+Advisory locks (`AdvisoryLockIds`): lease cleanup, outbox, запуск Revit и AutoCAD, единственный Worker, инициализация схемы; с двумя аргументами — claim partition, завершение задания, очередь пользователя, вопрос `/ask`. Очередь — polling, LISTEN/NOTIFY не используется.
 
 ## Добавление команды
 
-1. `CommandCodes` + `CallbackPrefixes` + `CommandCatalog`  
-2. `CommandTraits` (priority / RequiresRevit)  
-3. `Worker:Commands` config  
-4. BIM contract/XSD/plugin при смене boundary  
-5. README / AGENTS / этот документ  
+1. `CommandCodes` + `CallbackPrefixes` + `CommandCatalog`
+2. `CommandTraits` (priority / RequiresRevit)
+3. `Worker:Commands` в конфиге
+4. BIM contract/XSD/plugin при смене boundary
+5. Документы по таблице в [AGENTS.md](../AGENTS.md)

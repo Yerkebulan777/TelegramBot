@@ -1,162 +1,93 @@
 # AGENTS.md
 
-Инструкции для coding agents. При конфликте — код.
+Инструкции для coding agents. При конфликте документа и кода прав код.
 
-## Источники истины
+## Где что описано
 
-| Документ / код | Назначение |
+| Тема | Где |
 |---|---|
-| [README.md](README.md) | запуск, деплой, конфигурация |
-| [Docs/ExecutionAlgorithm.md](Docs/ExecutionAlgorithm.md) | pipeline, статусы, retry, уведомления, БД |
-| [Docs/ADR.md](Docs/ADR.md) | принятые архитектурные решения |
-| [BimPluginContract.md](https://github.com/Yerkebulan777/RevitBIMFusion/blob/master/Docs/BimPluginContract.md) | TaskFile/ResultFile (v2026-09-09); локально — `../RevitBIMFusion/Docs` |
-| `Docs/BimContract/` | vendored XSD |
-| `TelegramBot.Data/Sql/` | схема и SQL |
-| `TelegramBot.Core/Config/` | defaults конфигурации |
+| запуск, деплой, конфигурация, поведение для пользователя | [README.md](README.md) |
+| pipeline, статусы, retry, уведомления, очистки, БД | [Docs/ExecutionAlgorithm.md](Docs/ExecutionAlgorithm.md) |
+| принятые решения и их причины | [Docs/ADR.md](Docs/ADR.md) |
+| TaskFile/ResultFile (v2026-09-09) | [BimPluginContract.md](https://github.com/Yerkebulan777/RevitBIMFusion/blob/master/Docs/BimPluginContract.md), локально `../RevitBIMFusion/Docs`; сюда не копировать. XSD — `Docs/BimContract/`, ресинк вручную |
+| схема и SQL / defaults конфигурации | `TelegramBot.Data/Sql/` / `TelegramBot.Core/Config/` |
 
-## Структура
+Факт пишется в одном месте, остальные ссылаются на него. Правила агентов — только здесь: `CLAUDE.md` импортирует этот файл.
 
-| Путь | Роль |
-|---|---|
-| `TelegramBot.Core/` | константы, модели, options, traits |
-| `TelegramBot.Data/` | Dapper/Npgsql, SQL |
-| `TelegramBot.Server/` | Telegram UI, callbacks, outbox, cleanup, иконка статуса в трее |
-| `TelegramBot.Worker/` | очередь, процессы, BimLib |
-| `TelegramBot.RootPathSetup/` | WinForms: заявка на смену UNC (30 мин) |
-| `Installer/PostgresConnectionCheck/` | `check` / `ensure` PostgreSQL 18 в Docker |
-
-## Build
+## Сборка
 
 ```powershell
 dotnet build TelegramBot.slnx
-dotnet run --project TelegramBot.Server/TelegramBot.Server.csproj
-dotnet run --project TelegramBot.Worker/TelegramBot.Worker.csproj
 dotnet format TelegramBot.slnx
 ```
 
-Тесты не добавлять. После изменений — полная сборка.
+После изменений — полная сборка. Тесты не добавлять (ADR-009). CI проверяет `dotnet format --verify-no-changes`.
 
-## Архитектура
+## Проекты
 
-- 5 проектов net10.0, Windows-only (Server и RootPathSetup — `net10.0-windows`). DI services — singleton; hosted — владеет host.
-- BimLib встроен в Worker.
+net10.0, только Windows. `Core` ← `Data`; `Server`, `Worker`, `RootPathSetup` → `Core` + `Data`. `Server` и `RootPathSetup` — `net10.0-windows`. BimLib встроен в Worker. `RootPathSetup` — WinForms-заявка на смену корня; `Installer/PostgresConnectionCheck` — `check` / `ensure` PostgreSQL 18 в Docker.
 
-### Server
+## Server
 
-```text
-Telegram SDK → Channel (200) → Parallel.ForEachAsync (max 10)
-→ SessionManager (per-user lock) → SlashCommand / CallbackDispatcher → CallbackHandlerBase
-```
+Telegram → Channel (200) → до 10 обработчиков, один пользователь строго по очереди (ADR-007) → `SessionManager` → SlashCommand / `CallbackDispatcher` → `CallbackHandlerBase`.
 
-Разные пользователи параллельно, один — последовательно. Access check (`TryAdmitAsync`: rate limit + allowlist; пустой allowlist — только администратор; пока администратор не назначен и allowlist пуст, первый написавший в личку занимает его место без подтверждения — ADR-016) действует для всех сообщений и callback.
+- Access check (`TryAdmitAsync`) действует на все сообщения и callback. Администратор проходит всегда; пока он не назначен и `AllowedUserIds` пуст, им становится первый написавший в личку (ADR-016). `TelegramBot:AdminUserId` главнее записанного. Ошибка чтения admin → отказ (fail-closed).
+- Активный корень меняет только admin в Telegram; `RootPathSetup` лишь кладёт заявку на 30 мин.
+- «Очистка проекта» удаляет навсегда и идёт в Server без очереди: только admin, предпросмотр, белый список папок (ADR-015, [правила](Docs/ExecutionAlgorithm.md#9-очистка-проекта)).
+- Polling, outbox, cleanup и очередь Worker ждут `SchemaReadyGate`.
+- `/ask`: `SlashCommandService` (`AskFlow`), лимит — `AskDataService`, ответы — `LlmClient`.
 
-Handlers: `FileSelection`, `CommandToggle`, `CommandSelection`, `SessionManagement`, `RootPath`, `ProjectCleanup`. Prefixes — `CallbackPrefixes`.
+## Worker
 
-«Очистка проекта» (кнопка в `/automation`, только администратор) выполняется в Server, без очереди; правила — `ProjectCleanup` и ADR-015.
+Poll 1 с → lease cleanup → claim → prepare → start → result → `Done` / retry / `Failed` ([детали](Docs/ExecutionAlgorithm.md#2-claim)).
 
-| Группа | Коды |
-|---|---|
-| Export | `PDF`, `DWG`, `NWC`, `DATA`, `IFC`, `VRPACK` (FBX в `10_VRPACK`) |
-| Automation | `RESAVE`, `MERGEDWG` (AutoCAD + AutoBIMFusion), `CLASH` (Navisworks + ClashManager, ADR-017) |
+- Один Worker на БД; одна команда на Partition (ADR-006), всего до `MaxConcurrentCommands`.
+- `ProcessLaunchGate`: ≥ 15 с между `Process.Start()` Revit и отдельно AutoCAD (`CommandTraits.GetLaunchGate`).
+- `RequiresRevit`: PDF, DWG, NWC, DATA, IFC, VRPACK, RESAVE. TaskFile передаётся через `REVITBIMFUSION_TASK_FILE`, без контрактных CLI (ADR-001). Worker и Revit — без повышенных прав (ADR-014).
+- `MERGEDWG` (AutoCAD + AutoBIMFusion) идёт мимо BIM-контракта: `.scr` + status JSON (ADR-011).
+- `CLASH` (Navisworks + ClashManager): одна команда на весь выбор, `FilePath` — папка проекта, RVT — в `ModelPaths`; сначала обновляет `NWC` (ADR-017).
+- `CommandPersistenceException` — сбой записи в БД, а не BIM-ошибка: ResultFile сохраняется, следующий claim закрывает команду из него без запуска Revit.
 
-`/ask` — вопросы по DATA-экспорту: `SlashCommandService` (флоу `AskFlow`), лимит/реестр в `AskQuestions` (`AskDataService`, advisory `AskQuestion`), ответы через `LlmClient` (секция `Llm` в `appsettings.Local.json`).
+## БД
 
-`FileSystemBrowser`: RootPath → `01_PROJECT` → `01_RVT` (`.rvt` > 50 MiB). Hosted: `ServerTrayHostedService` (иконка в трее), `ServerHealthCheckService` (БД+Telegram, 15 с), `DatabaseInitializerService` (фон, `SchemaReadyGate`), `TelegramBotHostedService` / outbox / cleanup ждут схему.
+- PostgreSQL 18; только параметризованные запросы Dapper/Npgsql.
+- Удаление мягкое (`Status='Deleted'`); физический `DELETE` — только `TrackedMessages` и purge старых `Deleted` (ADR-004).
+- `/status` и удаление — только по `UserId` владельца; `processing` не удаляется.
+- Статусы, регистр важен: `pending`, `processing`, `Done`, `Failed`, `Deleted`.
+- Claim — `FOR UPDATE SKIP LOCKED` + partition advisory lock. Session + Commands — одна транзакция под user-level lock с пересчётом дневного лимита. Ключи advisory locks — `AdvisoryLockIds`.
 
-### Worker
+### Диагностика
 
-```text
-Polling (1s) → lease cleanup → ClaimPendingCommands → Prepare → Start → Result → Done/retry/Failed
-```
-
-Ограничения: `MaxConcurrentCommands` + одна команда на Partition. `ProcessLaunchGate` — ≥ 15 с между глобальными `Process.Start()` Revit и (отдельно) AutoCAD; выбор gate — `CommandTraits.GetLaunchGate`. `CommandPersistenceException` — не BIM-ошибка; ResultFile сохранять при сбое записи; следующий claim закрывает команду из ResultFile без нового Revit. Worker тоже ждёт `SchemaReadyGate`.
-
-`CommandTraits.RequiresRevit`: PDF, DWG, NWC, DATA, IFC, VRPACK, RESAVE. TaskFile — `REVITBIMFUSION_TASK_FILE` (без контрактных CLI; `/language RUS` допустим).
-
-`MERGEDWG`: RVT → папка `{Base}/02_DWG/{relative?}/{RevitFileName}/` (как DrawingExportModule); `.scr` + status JSON (retry/FileShare как ResultFile); `acad.exe /nologo /b`.
-
-`CLASH`: одна команда на весь выбор, `FilePath` — папка проекта, пути RVT — в `ModelPaths`. Ждёт выгрузок `NWC` своего проекта; TaskFile через `CLASHMANAGER_TASK_FILE`, ResultFile обязателен.
-
-## PostgreSQL
-
-- Parameterized Dapper; soft-delete (`Status='Deleted'`); физический `DELETE` только `TrackedMessages`
-- `/status` и delete — только `UserId` владельца; `processing` не soft-delete
-- Статусы: `pending`, `processing`, `Done`, `Failed`, `Deleted`
-- Claim: `FOR UPDATE SKIP LOCKED` + partition advisory xact lock
-- Lease cleanup, outbox, terminal completion — session advisory locks (`AdvisoryLockIds`; Revit gate ≠ outbox)
-- Session + Commands — одна транзакция с user-level xact lock (`AdvisoryLockIds.UserQueue`) и пересчётом дневного лимита
-- Смена RootPath: ошибка чтения admin → отказ (fail-closed), не пропуск «admin ещё не задан»
-
-### Доступ к БД для диагностики
-
-БД — контейнер Docker `postgres_telegram` (PostgreSQL 18, база `telegram_bot`, пользователь `postgres`, порт `127.0.0.1:5432`; см. `docker-compose.yml`). Пароль не нужен: запросы идут через `docker exec` по локальному сокету. `psql` на хосте не установлен.
+БД — контейнер `postgres_telegram` (`docker-compose.yml`, `127.0.0.1:5432`). Пароль не нужен, `psql` на хосте нет:
 
 ```bash
 docker exec postgres_telegram psql -U postgres -d telegram_bot -c "SELECT ..."
 ```
 
-- Имена таблиц и колонок без кавычек → в нижнем регистре (`commands`, `commandid`); регистр в запросе не важен
-- Только чтение (`SELECT`); не менять данные и пароль без запроса пользователя
-- «pending, но не запускается»: смотреть `nextretryat`, `retrycount`, `errormessage` в `commands` (ожидание retry — [ExecutionAlgorithm §5](Docs/ExecutionAlgorithm.md)); `status='Deleted'` с `retrycount`=5 и кодом выхода — все попытки упали
-- Логи Worker/Server: `%USERPROFILE%\Documents\TelegramBot\Logs\{Worker,Server}`
+- Только `SELECT`; данные и пароль без запроса пользователя не менять.
+- «pending, но не запускается»: `nextretryat`, `retrycount`, `errormessage` в `commands` ([retry](Docs/ExecutionAlgorithm.md#5-retry)).
+- `status='Deleted'` с `retrycount`=5 и кодом выхода — все попытки упали.
+- Логи: `%USERPROFILE%\Documents\TelegramBot\Logs\{Worker,Server}`.
 
-## Logging и стиль
+## Код
 
-- Structured templates, без интерполяции; `IsEnabled()` для дорогих вычислений
-- IDs: `CommandId`, `SessionId`, `CorrelationId`, `UserId`, `ProcessId`; не логировать token/password/содержимое файлов
-- C# 12+/net10.0, nullable; concrete class > интерфейс; `Async` suffix; без `async void` / sync-over-async / `ConfigureAwait(false)`
-- Пути: `Path.GetFullPath`, `IsPathWithinRoot`, allowed extensions, reparse-point guard
-- Минимальный diff
-
-## Documentation policy
-
-1. запуск/деплой/config → README  
-2. pipeline/SQL/status/retry → ExecutionAlgorithm.md  
-3. TaskFile/ResultFile → канонический BimPluginContract + `Docs/BimContract/`  
-4. архитектура/правила агентов → AGENTS.md + CLAUDE.md  
-5. решения → ADR.md  
+- Логи: structured templates без интерполяции, `IsEnabled()` перед дорогими вычислениями; ID `CommandId`, `SessionId`, `CorrelationId`, `UserId`, `ProcessId`. Token, password и содержимое файлов не логировать.
+- C# 12+, nullable; concrete class вместо интерфейса (ADR-008); DI — singleton; суффикс `Async`; без `async void`, sync-over-async, `ConfigureAwait(false)`.
+- Пути: `Path.GetFullPath`, `IsPathWithinRoot`, allowed extensions, reparse-point guard.
+- Минимальный diff.
 
 <!-- gitnexus:start -->
-# GitNexus — Code Intelligence
+<!-- gitnexus:keep -->
+## GitNexus
 
-This project is indexed by GitNexus as **TelegramBot** (1407 symbols, 3499 relationships, 113 execution flows).
+Репозиторий проиндексирован как `TelegramBot`: MCP `gitnexus`, без MCP — `node .gitnexus/run.cjs <команда> --repo .`.
 
-> Index stale? Run `node .gitnexus/run.cjs analyze --index-only` from the project root — it auto-selects an available runner. No `.gitnexus/run.cjs` yet? Bootstrap with `npx`, `bunx`, or `pnpm dlx` — e.g. `bunx gitnexus@latest analyze` (npm 11 npx crash; #1939).
-
-## Always Do
-
-- **MUST run impact before editing.** Use `impact({target: "symbolName", direction: "upstream"})` or `node .gitnexus/run.cjs impact "symbolName" --direction upstream --repo .`; report callers, processes, and risk. Never substitute grep for graph analysis.
-- **MUST analyze graph changes before committing.** Use `detect_changes({scope: "all"})` (MCP) or `node .gitnexus/run.cjs detect-changes --scope all --repo .` (CLI fallback). `partial: true` or `truncated: true` is not a clean check — a zero means unseen, not unaffected; re-run it. For regression review: `detect_changes({scope: "compare", base_ref: "master"})` or `node .gitnexus/run.cjs detect-changes --scope compare --base-ref "master" --repo .`.
-- MUST warn on HIGH/CRITICAL `risk` pre-edit; never use `riskSharedAxes` to waive a HIGH/CRITICAL `risk` warning. Compare File/symbol: MCP File omits axes; Graph-RAG expands File.
-- **MUST treat `risk: UNKNOWN` as unresolved, not as low.** An empty caller set is not evidence the symbol is unused — it can also mean the callers are not resolvable by the index (plain-object property access, dynamic dispatch, cross-language calls). `impact` pairs `UNKNOWN` with a `riskNote` saying so. Confirm with a text search before treating the symbol as safe to change or delete; do not proceed on the strength of a zero.
-- **MUST use `query({search_query: "concept"})` for concepts/flows, `context({name: "symbolName"})` for a named symbol, or `impact` for blast radius, on read-only callers, dependencies, imports, or execution flow.** Graph first; text search only for empty/`UNKNOWN`/literals.
-- For security review, `explain({target: "fileOrSymbol"})` lists taint findings (source→sink flows; needs `analyze --pdg`).
-
-## Never Do
-
-- NEVER edit a function, class, or method before MCP/CLI impact analysis.
-- NEVER ignore HIGH or CRITICAL risk warnings from impact analysis, and never read `UNKNOWN` as an all-clear — it means the walk could not answer, which is the one verdict that requires confirming by other means.
-- NEVER rename symbols with find-and-replace — use `rename` which understands the call graph.
-- NEVER commit before MCP/CLI graph change analysis.
-
-## Resources
-
-| Resource | Use for |
-| --- | --- |
-| `gitnexus://repo/TelegramBot/context` | Codebase overview, check index freshness |
-| `gitnexus://repo/TelegramBot/clusters` | All functional areas |
-| `gitnexus://repo/TelegramBot/processes` | All execution flows |
-| `gitnexus://repo/TelegramBot/process/{name}` | Step-by-step execution trace |
-
-## CLI
-
-| Task | Read this skill file |
-| --- | --- |
-| Understand architecture / "How does X work?" | `.claude/skills/gitnexus-exploring/SKILL.md` |
-| Blast radius / "What breaks if I change X?" | `.claude/skills/gitnexus-impact-analysis/SKILL.md` |
-| Trace bugs / "Why is X failing?" | `.claude/skills/gitnexus-debugging/SKILL.md` |
-| Rename / extract / split / refactor | `.claude/skills/gitnexus-refactoring/SKILL.md` |
-| Tools, resources, schema reference | `.claude/skills/gitnexus-guide/SKILL.md` |
-| Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus-cli/SKILL.md` |
-
+- Вопросы о коде и потоках: `query({search_query})`, `context({name})`, `impact`. Текстовый поиск — для литералов и когда граф пуст или ответил `UNKNOWN`.
+- До правки функции, класса или метода: `impact({target, direction: "upstream"})` (CLI: `impact "X" --direction upstream`); сообщить вызывающих, процессы и риск. HIGH/CRITICAL — предупредить до правки, `riskSharedAxes` это не отменяет. `UNKNOWN` — риск не определён, а не низкий: проверить текстовым поиском.
+- Переименование — только `rename`.
+- До коммита: `detect_changes({scope: "all"})` (CLI: `detect-changes --scope all`). `partial` или `truncated` — не чистый результат, повторить. Регрессии: `detect_changes({scope: "compare", base_ref: "master"})`.
+- Security review: `explain({target})`, нужен `analyze --pdg`.
+- Обзор: ресурсы `gitnexus://repo/TelegramBot/context`, `/clusters`, `/processes`, `/process/{name}`.
+- Индекс устарел: `node .gitnexus/run.cjs analyze --index-only`; нет `run.cjs` — `bunx gitnexus@latest analyze` (npx на npm 11 падает).
+- Маркер `gitnexus:keep` не убирать: без него `analyze` перепишет этот раздел.
 <!-- gitnexus:end -->
