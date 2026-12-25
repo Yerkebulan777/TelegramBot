@@ -10,8 +10,7 @@ public readonly record struct SelectionEntry(string Path, bool IsDirectory);
 public sealed record SelectionScreenSnapshot(
     string Path,
     SelectionFlow.Level Level,
-    IReadOnlyList<SelectionEntry> Entries,
-    IReadOnlyList<string> AllSelectableFiles);
+    IReadOnlyList<SelectionEntry> Entries);
 
 /// <summary>
 /// Состояние и переходы потока выбора задания (selection flow): выбор команд → проект →

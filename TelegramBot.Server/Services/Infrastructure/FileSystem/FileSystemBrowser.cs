@@ -76,7 +76,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
         }
 
         var entries = folders.Select(static dir => new SelectionEntry(dir, IsDirectory: true)).ToList();
-        return new SelectionScreenSnapshot(path, level, entries, []);
+        return new SelectionScreenSnapshot(path, level, entries);
     }
 
     public Task<InlineKeyboardMarkup?> BuildProjectKeyboardAsync(
@@ -332,11 +332,11 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
                 var subfolderInfo = new DirectoryInfo(currentPath);
                 var files = RevitFileDeduplicator.Deduplicate(CollectRevitFiles(subfolderInfo));
                 var entries = files.Select(static path => new SelectionEntry(path, IsDirectory: false)).ToList();
-                return new SelectionScreenSnapshot(currentPath, SelectionFlow.Level.Files, entries, files);
+                return new SelectionScreenSnapshot(currentPath, SelectionFlow.Level.Files, entries);
             }
             catch (DirectoryNotFoundException)
             {
-                return new SelectionScreenSnapshot(currentPath, SelectionFlow.Level.Files, [], []);
+                return new SelectionScreenSnapshot(currentPath, SelectionFlow.Level.Files, []);
             }
             catch (IOException ex)
             {
@@ -376,7 +376,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
         }
         catch (DirectoryNotFoundException)
         {
-            return new SelectionScreenSnapshot(currentPath, SelectionFlow.Level.Files, [], []);
+            return new SelectionScreenSnapshot(currentPath, SelectionFlow.Level.Files, []);
         }
         catch (IOException ex)
         {
@@ -389,15 +389,14 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
             return null;
         }
 
-        var validSubfolders = new List<(string Path, List<string> Files)>();
+        var validSubfolders = new List<string>(10);
         foreach (var subDir in candidateSubfolders)
         {
             try
             {
-                var files = CollectRevitFiles(subDir);
-                if (files.Count > 0)
+                if (CollectRevitFiles(subDir).Count > 0)
                 {
-                    validSubfolders.Add((subDir.FullName, files));
+                    validSubfolders.Add(subDir.FullName);
                 }
             }
             catch (DirectoryNotFoundException)
@@ -406,7 +405,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
             }
             catch (IOException ex)
             {
-                // Неполный список нельзя отдавать: «Выбрать все» молча пропустит модели.
+                // Неполный список нельзя отдавать: подпапка с моделями не попадёт на экран.
                 logger.LogWarning(ex, "Scan RVT subfolder fail: {SubfolderPath}", subDir.FullName);
                 return null;
             }
@@ -417,20 +416,16 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
         }
 
         validSubfolders.Sort(static (a, b) =>
-            StringComparer.OrdinalIgnoreCase.Compare(Path.GetFileName(a.Path), Path.GetFileName(b.Path)));
+            StringComparer.OrdinalIgnoreCase.Compare(Path.GetFileName(a), Path.GetFileName(b)));
 
         var topLevelRaw = sectionMatched.Count > 0 ? sectionMatched : mandatoryOnly;
         var topLevelFiles = RevitFileDeduplicator.Deduplicate(topLevelRaw);
 
         var entriesResult = new List<SelectionEntry>(validSubfolders.Count + topLevelFiles.Count);
-        entriesResult.AddRange(validSubfolders.Select(static folder => new SelectionEntry(folder.Path, IsDirectory: true)));
+        entriesResult.AddRange(validSubfolders.Select(static path => new SelectionEntry(path, IsDirectory: true)));
         entriesResult.AddRange(topLevelFiles.Select(static path => new SelectionEntry(path, IsDirectory: false)));
 
-        var allSelectableFiles = validSubfolders.Count == 0
-            ? topLevelFiles
-            : RevitFileDeduplicator.Deduplicate([.. topLevelRaw, .. validSubfolders.SelectMany(static s => s.Files)]);
-
-        return new SelectionScreenSnapshot(currentPath, SelectionFlow.Level.Files, entriesResult, allSelectableFiles);
+        return new SelectionScreenSnapshot(currentPath, SelectionFlow.Level.Files, entriesResult);
     }
 
     private static bool IsIgnoredSubfolder(string folderName) =>

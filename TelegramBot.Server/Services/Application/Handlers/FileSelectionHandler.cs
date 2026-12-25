@@ -171,7 +171,7 @@ public sealed class FileSelectionHandler(
 
         var undo = sectionsLevel
             ? flow.AddSections(screen.Entries.Select(static entry => entry.Path))
-            : flow.AddFiles(screen.AllSelectableFiles);
+            : flow.AddFiles(screen.Entries.Where(static entry => !entry.IsDirectory).Select(static entry => entry.Path));
 
         await ReRenderSelectionAsync(
             context, cancellationToken, sectionsLevel ? "Все разделы выбраны" : "Все файлы выбраны", undo, screen);
