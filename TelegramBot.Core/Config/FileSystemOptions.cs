@@ -76,6 +76,62 @@ public sealed class FileSystemOptions
         }
     }
 
+    /// <summary>
+    /// Вариант <see cref="IsPathWithinRoot"/> для многих листьев в одном каталоге (экспорт DWG лежит
+    /// в каталоге имени модели): сам путь проверяется всегда, а вердикт по каталогу выше берёт
+    /// <paramref name="parentIsWithinRoot"/> — например, из кеша.
+    /// </summary>
+    public static bool IsPathWithinRoot(string rootPath, string path, Func<string, bool> parentIsWithinRoot)
+    {
+        if (string.IsNullOrWhiteSpace(rootPath) || string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            var root = NormalizePath(rootPath);
+            var candidate = NormalizePath(path);
+
+            if (!candidate.Equals(root, StringComparison.OrdinalIgnoreCase)
+                && !candidate.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            // Лист — тот же критерий, что первый шаг HasReparseAncestor.
+            if (IsReparsePoint(candidate))
+            {
+                return false;
+            }
+
+            if (candidate.Equals(root, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            var parent = Path.GetDirectoryName(candidate);
+            return parent is not null && parentIsWithinRoot(parent);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    // Junction/symlink, которым является сам файл или каталог пути.
+    private static bool IsReparsePoint(string candidate)
+    {
+        if (File.Exists(candidate)
+            && new FileInfo(candidate).Attributes.HasFlag(FileAttributes.ReparsePoint))
+        {
+            return true;
+        }
+
+        var directory = new DirectoryInfo(candidate);
+        return directory.Exists && directory.Attributes.HasFlag(FileAttributes.ReparsePoint);
+    }
+
     // Junction/symlink в любом компоненте пути (включая сам корень) выводит наружу,
     // лексический префикс этого не видит.
     private static bool HasReparseAncestor(string candidate, string root)

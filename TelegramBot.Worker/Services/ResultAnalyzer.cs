@@ -38,15 +38,23 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
         {
             try
             {
-                if (new FileInfo(path).Length > MaxResultFileBytes)
+                var length = new FileInfo(path).Length;
+                if (length > MaxResultFileBytes)
                 {
-                    logger.LogWarning("Plugin result file too large: id={CommandId}, bytes={Bytes}", commandId, new FileInfo(path).Length);
+                    logger.LogWarning("Plugin result file too large: id={CommandId}, bytes={Bytes}", commandId, length);
                     RenameToBadFile(path);
                     return (ResultFileReadStatus.Invalid, null, "Plugin result file exceeds size limit");
                 }
 
-                await using (var validationStream = PluginOutputFileRead.Open(path))
-                using (var reader = XmlReader.Create(validationStream))
+                // Один проход по файлу: с сетевой папки читаем раз, валидация и десериализация идут из памяти.
+                var content = new byte[length];
+                await using (var stream = PluginOutputFileRead.Open(path))
+                {
+                    await stream.ReadExactlyAsync(content, ct);
+                }
+
+                using var buffer = new MemoryStream(content);
+                using (var reader = XmlReader.Create(buffer))
                 {
                     var validationErrors = XmlContractValidator.ValidateResultFile(reader);
                     if (validationErrors.Count > 0)
@@ -64,8 +72,8 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
                     }
                 }
 
-                await using var stream = PluginOutputFileRead.Open(path);
-                var result = (ResultFile)ResultFileSerializer.Deserialize(stream)!;
+                buffer.Position = 0;
+                var result = (ResultFile)ResultFileSerializer.Deserialize(buffer)!;
 
                 if (result.Status is ResultStatus.Done or ResultStatus.Failed or ResultStatus.Cancelled)
                 {
@@ -238,12 +246,11 @@ public sealed class ResultAnalyzer(CommandTaskFileStore taskFileStore, ILogger<R
         }
 
         var path = outputFiles.Trim();
-        var folder = commandText.ToUpperInvariant() switch
-        {
-            CommandCodes.Dwg => path,
-            CommandCodes.Clash => Path.GetDirectoryName(Path.GetDirectoryName(path.Split('\n')[0])),
-            _ => Path.GetDirectoryName(path),
-        };
+        var folder = string.Equals(commandText, CommandCodes.Dwg, StringComparison.OrdinalIgnoreCase)
+            ? path
+            : string.Equals(commandText, CommandCodes.Clash, StringComparison.OrdinalIgnoreCase)
+                ? Path.GetDirectoryName(Path.GetDirectoryName(path.Split('\n')[0]))
+                : Path.GetDirectoryName(path);
 
         if (folder is not null
             && !string.IsNullOrWhiteSpace(rootPath)

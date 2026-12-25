@@ -191,8 +191,8 @@ public sealed class CommandPreparer(
             return true;
         }
 
-        var ext = Path.GetExtension(cmd.FilePath)?.ToLowerInvariant();
-        if (!cfg.AllowedExtensions.Contains(ext ?? ""))
+        var ext = Path.GetExtension(cmd.FilePath);
+        if (!cfg.AllowedExtensions.Contains(ext ?? "", StringComparer.OrdinalIgnoreCase))
         {
             logger.LogWarning("Validation: ext '{Ext}' not allowed ({Cmd}, {Id}). Allowed: {Allowed}",
                 ext, cmd.CommandText, cmd.CommandId, string.Join(", ", cfg.AllowedExtensions));

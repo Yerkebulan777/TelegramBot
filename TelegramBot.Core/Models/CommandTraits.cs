@@ -27,12 +27,19 @@ public static class CommandTraits
             ? ProcessLaunchGateKind.AutoCad
             : ProcessLaunchGateKind.None;
 
-    public static int GetPriority(string commandCode) => commandCode.ToUpperInvariant() switch
+    // FrozenDictionary вместо ToUpperInvariant-переключателя: без аллокации строки на каждый вызов.
+    private static readonly FrozenDictionary<string, int> Priorities = new Dictionary<string, int>
     {
-        CommandCodes.Pdf or CommandCodes.Dwg => CommandPriorities.Critical,
-        CommandCodes.Nwc => CommandPriorities.High,
-        CommandCodes.Ifc or CommandCodes.Resave or CommandCodes.Clash => CommandPriorities.Medium,
-        CommandCodes.Data or CommandCodes.Vrpack => CommandPriorities.Low,
-        _ => CommandPriorities.Default,
-    };
+        [CommandCodes.Pdf] = CommandPriorities.Critical,
+        [CommandCodes.Dwg] = CommandPriorities.Critical,
+        [CommandCodes.Nwc] = CommandPriorities.High,
+        [CommandCodes.Ifc] = CommandPriorities.Medium,
+        [CommandCodes.Resave] = CommandPriorities.Medium,
+        [CommandCodes.Clash] = CommandPriorities.Medium,
+        [CommandCodes.Data] = CommandPriorities.Low,
+        [CommandCodes.Vrpack] = CommandPriorities.Low,
+    }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+
+    public static int GetPriority(string commandCode) =>
+        Priorities.TryGetValue(commandCode, out var priority) ? priority : CommandPriorities.Default;
 }

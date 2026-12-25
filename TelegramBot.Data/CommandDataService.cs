@@ -53,7 +53,8 @@ public sealed class CommandDataService(
             tx);
 
         await tx.CommitAsync();
-        return result.ToList().AsReadOnly();
+        // Dapper (buffered) возвращает List<T>: копия через ToList не нужна.
+        return result is List<PendingCommand> commands ? commands.AsReadOnly() : result.ToList();
     }
 
     /// <summary>processing-команды с записанным ProcessId — Worker при старте проверяет, жив ли процесс.</summary>
@@ -62,7 +63,7 @@ public sealed class CommandDataService(
         await using var conn = await CreateOpenConnectionAsync();
         var result = await conn.QueryAsync<(int CommandId, long Lease, int ProcessId)>(
             SqlQueries.Commands.GetProcessingLeases);
-        return result.ToList().AsReadOnly();
+        return result is List<(int CommandId, long Lease, int ProcessId)> leases ? leases.AsReadOnly() : result.ToList();
     }
 
     /// <summary>

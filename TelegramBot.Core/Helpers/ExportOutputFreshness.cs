@@ -232,7 +232,28 @@ public static class ExportOutputFreshness
             return withinRoot;
         }
 
-        withinRoot = FileSystemOptions.IsPathWithinRoot(normalizedRoot, exportDirectory);
+        // Промах у DWG всегда: каталог экспорта содержит имя модели, т.е. свой у каждого файла
+        // (ExportPathResolver). Поэтому лист проверяется сейчас, а каталог выше и его предки — по кешу.
+        withinRoot = FileSystemOptions.IsPathWithinRoot(normalizedRoot, exportDirectory,
+            parent => IsDirectoryWithinRootCached(normalizedRoot, parent));
+        if (RootValidationCache.Count >= MaxRootValidationCacheEntries)
+        {
+            RootValidationCache.Clear();
+        }
+
+        RootValidationCache[key] = withinRoot;
+        return withinRoot;
+    }
+
+    private static bool IsDirectoryWithinRootCached(string normalizedRoot, string directory)
+    {
+        var key = (normalizedRoot, directory);
+        if (RootValidationCache.TryGetValue(key, out var withinRoot))
+        {
+            return withinRoot;
+        }
+
+        withinRoot = FileSystemOptions.IsPathWithinRoot(normalizedRoot, directory);
         if (RootValidationCache.Count >= MaxRootValidationCacheEntries)
         {
             RootValidationCache.Clear();

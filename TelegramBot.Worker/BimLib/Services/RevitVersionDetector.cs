@@ -47,8 +47,10 @@ public sealed class RevitVersionDetector(
             return null;
         }
 
-        var ext = fileInfo.Extension.ToLowerInvariant();
-        if (ext is not (".rvt" or ".rfa" or ".rte"))
+        var ext = fileInfo.Extension;
+        if (!string.Equals(ext, ".rvt", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(ext, ".rfa", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(ext, ".rte", StringComparison.OrdinalIgnoreCase))
         {
             logger.LogDebug("DetectVersion skip: unsupported ext '{Ext}' ('{Path}')", ext, filePath);
             return null;

@@ -36,11 +36,11 @@ public sealed class SessionManager : IDisposable
             _ = TryRemoveExpiredSessionAndLockIfIdle(userId, now);
         }
 
-        var session = _sessions.GetOrAdd(userId, key => new UserSession
+        var session = _sessions.GetOrAdd(userId, static (key, lastActivity) => new UserSession
         {
             UserId = key,
-            LastActivity = now
-        });
+            LastActivity = lastActivity
+        }, now);
 
         session.LastActivity = DateTime.UtcNow;
         return session;

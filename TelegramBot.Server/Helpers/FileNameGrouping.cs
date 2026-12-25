@@ -15,27 +15,36 @@ public static class FileNameGrouping
     /// </summary>
     public static IReadOnlyList<IGrouping<string, string>> Group(IReadOnlyList<SelectionEntry> entries)
     {
-        var files = entries.Where(static entry => !entry.IsDirectory).Select(static entry => entry.Path).ToList();
+        var files = entries
+            .Where(static entry => !entry.IsDirectory)
+            .Select(static entry => (entry.Path, Parts: NameParts(entry.Path)))
+            .ToArray();
+        if (files.Length == 0)
+        {
+            return [];
+        }
 
-        // Частей в имени не больше, чем символов.
-        var longest = files.Select(static path => Path.GetFileName(path).Length).DefaultIfEmpty().Max();
-        var levels = Enumerable.Range(1, longest).Select(parts => GroupsAt(files, parts));
+        // Уровней не больше, чем частей в имени: при большем числе частей ключ уже не меняется.
+        var maxParts = files.Max(static file => file.Parts.Length);
+        // Уровни материализованы: иначе второй FirstOrDefault пересчитал бы те же уровни заново.
+        var levels = Enumerable.Range(1, maxParts).Select(parts => GroupsAt(files, parts)).ToArray();
 
         return levels.FirstOrDefault(static groups => groups.Count > 1)
             ?? levels.FirstOrDefault(static groups => groups.Count == 1)
             ?? [];
     }
 
-    private static List<IGrouping<string, string>> GroupsAt(List<string> files, int parts) =>
+    private static List<IGrouping<string, string>> GroupsAt((string Path, string[] Parts)[] files, int parts) =>
         [.. files
             // Регистр не различается, как и в токене кнопки: иначе две группы получили бы один токен.
-            .GroupBy(path => NameStart(path, parts), StringComparer.OrdinalIgnoreCase)
-            .Where(group => group.Count() > 1 && group.Count() < files.Count)
+            .GroupBy(
+                file => string.Join('_', file.Parts.Take(parts)),
+                file => file.Path,
+                StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1 && group.Count() < files.Length)
             .OrderBy(static group => group.Key, StringComparer.OrdinalIgnoreCase)];
 
-    /// <summary>Первые <paramref name="parts"/> частей имени файла, соединённые <c>_</c>.</summary>
-    private static string NameStart(string path, int parts) =>
-        string.Join('_', Path.GetFileNameWithoutExtension(path)
-            .Split(_separators, StringSplitOptions.RemoveEmptyEntries)
-            .Take(parts));
+    /// <summary>Части имени файла между <c>_</c>, <c>-</c> и пробелом.</summary>
+    private static string[] NameParts(string path) =>
+        Path.GetFileNameWithoutExtension(path).Split(_separators, StringSplitOptions.RemoveEmptyEntries);
 }
