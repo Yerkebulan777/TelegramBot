@@ -19,7 +19,22 @@ public sealed class CommandToggleHandler(
             return;
         }
 
-        _ = context.Session.Selection.ToggleCommand(command.Code);
+        // Аргумент — целевое состояние (1 — выбрать, 0 — снять). Без аргумента — кнопка
+        // в сообщении, отправленном до этой версии: там переключение.
+        var argument = context.ParsedCallback.Argument;
+        if (argument.Length > 0 && argument is not ("0" or "1"))
+        {
+            LogInvalidInput("target", argument, context.Username, context.UserId);
+            return;
+        }
+
+        var selected = argument.Length == 0
+            ? context.Session.Selection.ToggleCommand(command.Code)
+            : context.Session.Selection.SetCommandSelected(command.Code, argument == "1");
+
+        Logger.LogInformation(
+            "Выбор команды: user={UserId} msg={MessageId} callback={CallbackQueryId} command={Command} selected={Selected}",
+            context.UserId, context.MessageId, context.CallbackQueryId, command.Code, selected);
 
         var keyboard = keyboardBuilder.GetCommandKeyboard(command.Group, context.Session);
         await outputService.EditMessageReplyMarkupAsync(context.UserId, context.MessageId, keyboard, cancellationToken);

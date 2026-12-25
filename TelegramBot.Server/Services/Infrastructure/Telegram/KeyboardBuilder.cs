@@ -243,9 +243,10 @@ public sealed class KeyboardBuilder(FileSystemBrowser fileNavigationService)
             {
                 var isSelected = session.Selection.PendingCommands.Contains(option.Code);
                 var text = isSelected ? $"✅ {option.Name}" : option.Name;
+                // Аргумент — целевое состояние: повторная доставка того же нажатия не снимает выбор.
                 return new List<InlineKeyboardButton>
                 {
-                    InlineKeyboardButton.WithCallbackData(text, option.Prefix)
+                    InlineKeyboardButton.WithCallbackData(text, $"{option.Prefix}{(isSelected ? "0" : "1")}")
                 };
             })
             .ToList();
