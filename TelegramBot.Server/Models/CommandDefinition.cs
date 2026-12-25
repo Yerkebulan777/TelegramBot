@@ -17,7 +17,7 @@ public readonly record struct CommandDefinition(
 public static class CommandCatalog
 {
     /// <summary>
-    /// Аргумент кнопки команды — целевое состояние. Кнопка несёт его, поэтому повторная
+    /// Аргумент кнопки-переключателя (команда, группа файлов) — целевое состояние. Кнопка несёт его, поэтому повторная
     /// доставка того же нажатия не переключает выбор обратно.
     /// </summary>
     public const string SelectArgument = "1";

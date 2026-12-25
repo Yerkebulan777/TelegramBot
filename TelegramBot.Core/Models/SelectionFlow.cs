@@ -299,6 +299,13 @@ public sealed class SelectionFlow
         return () => _selectedFiles.ExceptWith(added);
     }
 
+    /// <summary>Снимает выбор с файлов (кнопка группы). Возвращает функцию отката.</summary>
+    public Action RemoveFiles(IEnumerable<string> filePaths)
+    {
+        var removed = filePaths.Where(_selectedFiles.Remove).ToArray();
+        return () => _selectedFiles.UnionWith(removed);
+    }
+
     // ────────────────────────── Подтверждение ──────────────────────────
 
     /// <summary>

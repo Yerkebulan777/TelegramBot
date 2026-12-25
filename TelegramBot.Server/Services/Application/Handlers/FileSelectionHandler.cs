@@ -17,6 +17,7 @@ public sealed class FileSelectionHandler(
     [
         CallbackPrefixes.File,
         CallbackPrefixes.SelectAll,
+        CallbackPrefixes.FileGroup,
         CallbackPrefixes.OpenFolder,
         CallbackPrefixes.ConfirmFileSelection,
         CallbackPrefixes.CancelFileSelection
@@ -28,6 +29,7 @@ public sealed class FileSelectionHandler(
         {
             CallbackPrefixes.File => HandleFileToggleAsync(context, cancellationToken),
             CallbackPrefixes.SelectAll => HandleSelectAllAsync(context, cancellationToken),
+            CallbackPrefixes.FileGroup => HandleFileGroupAsync(context, cancellationToken),
             CallbackPrefixes.OpenFolder => HandleOpenFolderAsync(context, cancellationToken),
             CallbackPrefixes.ConfirmFileSelection => HandleConfirmAsync(context, cancellationToken),
             CallbackPrefixes.CancelFileSelection => HandleCancelAsync(context, cancellationToken),
@@ -175,6 +177,39 @@ public sealed class FileSelectionHandler(
 
         await ReRenderSelectionAsync(
             context, cancellationToken, sectionsLevel ? "Все разделы выбраны" : "Все файлы выбраны", undo, screen);
+    }
+
+    private async Task HandleFileGroupAsync(CallbackContext context, CancellationToken cancellationToken)
+    {
+        if (await IsStaleSelectionMessageAsync(context))
+        {
+            return;
+        }
+
+        var session = context.Session;
+        var flow = session.Selection;
+
+        var screen = await GetOrLoadScreenAsync(context, cancellationToken);
+        if (screen is null)
+        {
+            return;
+        }
+
+        if (FileSystemBrowser.ResolveFileGroup(screen, context.ParsedCallback.Argument) is not { } group)
+        {
+            await outputService.AnswerCallbackAsync(context, "⚠ Группа не найдена.");
+            return;
+        }
+
+        // Файлы группы лежат в открытой папке: проверяется она, как в «Выбрать все», без обращения к SMB за каждым.
+        if (!ValidatePathWithinRoot(session.RootPath, flow.CurrentPath, "group toggle", context))
+        {
+            await outputService.AnswerCallbackAsync(context, "⚠ Недопустимый путь.");
+            return;
+        }
+
+        var undo = group.Select ? flow.AddFiles(group.Files) : flow.RemoveFiles(group.Files);
+        await ReRenderSelectionAsync(context, cancellationToken, "", undo, screen);
     }
 
     private async Task HandleFileToggleAsync(CallbackContext context, CancellationToken cancellationToken)

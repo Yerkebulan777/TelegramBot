@@ -8,6 +8,7 @@ using TelegramBot.Core.Constants;
 using TelegramBot.Core.Helpers;
 using TelegramBot.Core.Models;
 using TelegramBot.Server.Helpers;
+using TelegramBot.Server.Models;
 
 namespace TelegramBot.Server.Services.Infrastructure.FileSystem;
 
@@ -32,6 +33,9 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
     /// <summary>Бюджет одной операции с сетевой папкой при навигации: дольше — отказ без потери текущих кнопок.</summary>
     private static readonly TimeSpan ShareCallTimeout = TimeSpan.FromSeconds(15);
     private const int _projectButtonNameLength = 50;
+
+    // shortcut: официально лимит кнопок не описан, 100 — запас; поднять, если Telegram принимает больше.
+    private const int _maxKeyboardButtons = 100;
 
     private static readonly Regex _rvtSectionPattern = ValidRvtFilePattern();
     private static readonly Regex _rvtBackupFilePattern = RevitBackupFilePattern();
@@ -131,7 +135,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
     public static InlineKeyboardMarkup BuildSelectionKeyboard(UserSession session, SelectionScreenSnapshot snapshot) =>
         snapshot.Level switch
         {
-            SelectionFlow.Level.Files => BuildFilesKeyboard(session, snapshot.Entries),
+            SelectionFlow.Level.Files => BuildFilesKeyboard(session, snapshot.Entries, snapshot.Path),
             SelectionFlow.Level.Sections => BuildSectionKeyboard(session, snapshot.Entries, snapshot.Path),
             _ => BuildProjectKeyboard(snapshot.Entries, CallbackPrefixes.OpenFolder, includeCancelIfEmpty: true)
         };
@@ -213,7 +217,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
     /// иначе отображаются только файлы верхнего уровня или файлы из подпапки.
     /// </summary>
     private static InlineKeyboardMarkup BuildFilesKeyboard(
-        UserSession session, IReadOnlyList<SelectionEntry> entries)
+        UserSession session, IReadOnlyList<SelectionEntry> entries, string folderPath)
     {
         var selected = session.Selection.SelectedFiles;
         var buttons = new List<List<InlineKeyboardButton>>(entries.Count + 3)
@@ -237,10 +241,42 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
             }
         }
 
-        AddSelectionFooter(buttons, session.Selection.CurrentPath, session.Selection.ConfirmButtonText);
+        // Группы — удобство: они не должны делать клавиатуру слишком большой. 3 — кнопки низа.
+        foreach (var group in FileNameGrouping.Group(entries).Take(_maxKeyboardButtons - buttons.Count - 3))
+        {
+            var allSelected = group.All(selected.Contains);
+            var label = $"{(allSelected ? "✅" : "🔵")} Все «{group.Key}…» ({group.Count()})";
+            var target = allSelected ? CommandCatalog.DeselectArgument : CommandCatalog.SelectArgument;
+            var token = CreateGroupToken(folderPath, group.Key);
+            buttons.Add([InlineKeyboardButton.WithCallbackData(label, $"{CallbackPrefixes.FileGroup}{target}:{token}")]);
+        }
+
+        AddSelectionFooter(buttons, folderPath, session.Selection.ConfirmButtonText);
 
         return new InlineKeyboardMarkup(buttons);
     }
+
+    /// <summary>
+    /// Разбирает аргумент кнопки группы «цель:токен». <c>null</c>, если аргумент неверен или такой группы на экране нет.
+    /// </summary>
+    public static (bool Select, IReadOnlyList<string> Files)? ResolveFileGroup(
+        SelectionScreenSnapshot snapshot, string argument)
+    {
+        if (argument.Split(':') is not
+            [(CommandCatalog.SelectArgument or CommandCatalog.DeselectArgument) and var target, var token])
+        {
+            return null;
+        }
+
+        var files = FileNameGrouping.Group(snapshot.Entries)
+            .FirstOrDefault(group => CreateGroupToken(snapshot.Path, group.Key) == token)?
+            .ToList();
+        return files is null ? null : (target == CommandCatalog.SelectArgument, files);
+    }
+
+    // «*» не бывает в имени: токен не совпадёт с токеном файла, а нормализация пути не срежет точку в конце.
+    private static string CreateGroupToken(string folderPath, string prefix) =>
+        CreateSelectionToken(Path.Combine(folderPath, prefix + "*"));
 
     /// <summary>SHA256 от нормализованного пути; не зависит от содержимого ФС.</summary>
     internal static string CreateSelectionToken(string path)
