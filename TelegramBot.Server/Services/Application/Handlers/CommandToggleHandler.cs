@@ -6,9 +6,12 @@ namespace TelegramBot.Server.Services.Application.Handlers;
 
 public sealed class CommandToggleHandler(
     KeyboardBuilder keyboardBuilder,
+    SlashCommandService slashCommandService,
     TelegramOutputService outputService,
     ILogger<CommandToggleHandler> logger) : CallbackHandlerBase(logger)
 {
+    private const string StaleScreenMessage = "Экран уже изменился. Используйте текущие кнопки.";
+
     public override HashSet<string> SupportedPrefixes =>
         CommandCatalog.All.Select(c => c.Prefix).ToHashSet();
 
@@ -19,6 +22,13 @@ public sealed class CommandToggleHandler(
             return;
         }
 
+        var session = context.Session;
+        if (session.CommandSelectionMessageId != context.MessageId || session.CurrentSelectionScreen is not null)
+        {
+            await outputService.AnswerCallbackAsync(context, StaleScreenMessage);
+            return;
+        }
+
         var argument = context.ParsedCallback.Argument;
         if (argument.Length > 0 && argument is not (CommandCatalog.SelectArgument or CommandCatalog.DeselectArgument))
         {
@@ -26,7 +36,21 @@ public sealed class CommandToggleHandler(
             return;
         }
 
-        var selection = context.Session.Selection;
+        var selection = session.Selection;
+        if (command.Group == CommandGroup.Automation)
+        {
+            selection.SelectSingleCommand(command.Code);
+            Logger.LogInformation(
+                "Выбор команды автоматизации: user={UserId} msg={MessageId} callback={CallbackQueryId} command={Command}",
+                context.UserId, context.MessageId, context.CallbackQueryId, command.Code);
+
+            await outputService.AnswerCallbackAsync(context, "");
+            // Id не откатываем при сбое: правка могла дойти после тайм-аута, и кнопки файлов должны работать.
+            session.FileSelectionMessageId = context.MessageId;
+            await slashCommandService.RenderSelectionAsync(context.UserId, session, cancellationToken);
+            return;
+        }
+
         bool selected;
         if (argument.Length == 0)
         {
@@ -43,7 +67,7 @@ public sealed class CommandToggleHandler(
             "Выбор команды: user={UserId} msg={MessageId} callback={CallbackQueryId} command={Command} selected={Selected}",
             context.UserId, context.MessageId, context.CallbackQueryId, command.Code, selected);
 
-        var keyboard = keyboardBuilder.GetCommandKeyboard(command.Group, context.Session);
+        var keyboard = keyboardBuilder.GetCommandKeyboard(command.Group, session);
         await outputService.EditMessageReplyMarkupAsync(context.UserId, context.MessageId, keyboard, cancellationToken);
     }
 }

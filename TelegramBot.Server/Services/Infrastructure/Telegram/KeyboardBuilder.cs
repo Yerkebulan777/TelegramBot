@@ -24,8 +24,9 @@ public sealed class KeyboardBuilder(FileSystemBrowser fileNavigationService)
 
     public InlineKeyboardMarkup GetCommandKeyboard(CommandGroup group, UserSession session)
     {
-        return BuildSelectableCommandsKeyboard(
-            session, CommandCatalog.GetByGroup(group), session.CanCleanup && group == CommandGroup.Automation);
+        return group == CommandGroup.Automation
+            ? BuildAutomationCommandsKeyboard(CommandCatalog.GetByGroup(group), session.CanCleanup)
+            : BuildSelectableCommandsKeyboard(session, CommandCatalog.GetByGroup(group));
     }
 
     public InlineKeyboardMarkup GetRootPathKeyboard(Guid? pendingChangeId = null)
@@ -235,8 +236,28 @@ public sealed class KeyboardBuilder(FileSystemBrowser fileNavigationService)
             : text[..(MaxListButtonTextLength - suffix.Length)] + suffix;
     }
 
+    private static InlineKeyboardMarkup BuildAutomationCommandsKeyboard(
+        IEnumerable<CommandDefinition> commandOptions, bool offerCleanup)
+    {
+        var buttons = commandOptions
+            .Select(option => new List<InlineKeyboardButton>
+            {
+                InlineKeyboardButton.WithCallbackData(option.Name, option.Prefix)
+            })
+            .ToList();
+
+        if (offerCleanup)
+        {
+            buttons.Add([InlineKeyboardButton.WithCallbackData("🧹 Очистка проекта", CallbackPrefixes.Cleanup)]);
+        }
+
+        buttons.Add([InlineKeyboardButton.WithCallbackData(ButtonTexts.Cancel, CallbackPrefixes.CancelCommandSelection)]);
+
+        return new InlineKeyboardMarkup(buttons);
+    }
+
     private static InlineKeyboardMarkup BuildSelectableCommandsKeyboard(
-        UserSession session, IEnumerable<CommandDefinition> commandOptions, bool offerCleanup)
+        UserSession session, IEnumerable<CommandDefinition> commandOptions)
     {
         var buttons = commandOptions
             .Select(option =>
@@ -250,12 +271,6 @@ public sealed class KeyboardBuilder(FileSystemBrowser fileNavigationService)
                 };
             })
             .ToList();
-
-        // Очистка работает с проектом, а не с файлами, поэтому не сочетается с другими командами.
-        if (offerCleanup && session.Selection.PendingCommands.Count == 0)
-        {
-            buttons.Add([InlineKeyboardButton.WithCallbackData("🧹 Очистка проекта", CallbackPrefixes.Cleanup)]);
-        }
 
         buttons.Add(
         [

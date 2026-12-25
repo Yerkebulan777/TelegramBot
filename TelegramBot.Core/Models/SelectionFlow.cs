@@ -163,6 +163,14 @@ public sealed class SelectionFlow
         return true;
     }
 
+    /// <summary>Выбирает единственную команду и начинает выбор файлов с корня.</summary>
+    public void SelectSingleCommand(string code)
+    {
+        _pendingCommands.Clear();
+        _pendingCommands.Add(code);
+        CurrentPath = _rootPath;
+    }
+
     // ────────────────────────── Навигация ──────────────────────────
 
     /// <summary>

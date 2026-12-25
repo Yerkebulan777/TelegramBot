@@ -20,6 +20,8 @@ public sealed class ProjectCleanupHandler(
     IHostApplicationLifetime lifetime,
     ILogger<ProjectCleanupHandler> logger) : CallbackHandlerBase(logger)
 {
+    private const string StaleScreenMessage = "Экран уже изменился. Используйте текущие кнопки.";
+
     private static readonly InlineKeyboardButton[] _cancelRow =
         [InlineKeyboardButton.WithCallbackData(ButtonTexts.Cancel, CallbackPrefixes.CancelCommandSelection)];
 
@@ -48,6 +50,16 @@ public sealed class ProjectCleanupHandler(
 
         if (string.IsNullOrEmpty(token))
         {
+            if (context.Session.CommandSelectionMessageId != context.MessageId
+                || context.Session.CurrentSelectionScreen is not null)
+            {
+                await outputService.AnswerCallbackAsync(context, StaleScreenMessage);
+                return;
+            }
+
+            // Дальше сообщение принадлежит очистке проекта: отсекаем запоздавшие клики по другим кнопкам /automation.
+            context.Session.CommandSelectionMessageId = null;
+
             var projects = await fileBrowser.BuildProjectKeyboardAsync(root, CallbackPrefixes.Cleanup, cancellationToken);
             if (projects is null)
             {
