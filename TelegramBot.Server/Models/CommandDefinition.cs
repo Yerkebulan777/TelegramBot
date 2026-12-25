@@ -16,6 +16,13 @@ public readonly record struct CommandDefinition(
 
 public static class CommandCatalog
 {
+    /// <summary>
+    /// Аргумент кнопки команды — целевое состояние. Кнопка несёт его, поэтому повторная
+    /// доставка того же нажатия не переключает выбор обратно.
+    /// </summary>
+    public const string SelectArgument = "1";
+    public const string DeselectArgument = "0";
+
     public static readonly IReadOnlyList<CommandDefinition> All =
     [
         new(CommandCodes.Pdf, "Export to PDF", CallbackPrefixes.Pdf, CommandGroup.Export),

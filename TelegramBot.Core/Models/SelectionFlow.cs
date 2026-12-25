@@ -142,18 +142,13 @@ public sealed class SelectionFlow
         return true;
     }
 
-    /// <summary>
-    /// Ставит или снимает выбор команды. True — команда теперь выбрана. Кнопка несёт целевое
-    /// состояние, поэтому повторная доставка того же нажатия не переключает выбор обратно.
-    /// </summary>
-    public bool SetCommandSelected(string code, bool selected)
+    /// <summary>Ставит или снимает выбор команды — целевое состояние, которое несёт кнопка.</summary>
+    public void SetCommandSelected(string code, bool selected)
     {
         if (selected != _pendingCommands.Contains(code))
         {
             _ = ToggleCommand(code);
         }
-
-        return selected;
     }
 
     /// <summary>Применяет выбранные команды и начинает выбор файлов с корня. False — команд нет.</summary>
