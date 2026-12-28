@@ -185,7 +185,10 @@ public static class CompletionMessageFormatter
     public static string FormatReason(SessionCommandInfo command) =>
         FormatReason(command.ErrorMessage, command.FilePath, command.RootPath);
 
-    /// <summary>Оставляет первую строку причины (без стека) и обрезает до <see cref="MaxReasonLength"/>.</summary>
+    /// <summary>
+    /// Оставляет первую строку причины (без стека), добавляет первый пункт блока «Ошибки:»
+    /// и обрезает до <see cref="MaxReasonLength"/>.
+    /// </summary>
     private static string FormatReason(string? errorMessage, string? filePath, string? rootPath)
     {
         if (string.IsNullOrWhiteSpace(errorMessage))
@@ -195,12 +198,10 @@ public static class CompletionMessageFormatter
 
         // Стек/детали обычно идут с переноса — отрезаем первую строку ДО Replace-цепочек,
         // чтобы длинный хвост стека не переписывался каждым проходом.
-        errorMessage = errorMessage.Trim();
-        var newline = errorMessage.IndexOfAny(['\r', '\n']);
-        if (newline >= 0)
-        {
-            errorMessage = errorMessage[..newline];
-        }
+        var lines = errorMessage.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        // ClashManager пишет в первой строке только заголовок, а причину — под «Ошибки:».
+        var errors = Array.IndexOf(lines, "Ошибки:");
+        errorMessage = errors >= 0 && errors + 1 < lines.Length ? $"{lines[0]} {lines[errors + 1]}" : lines[0];
 
         // Сокращаем пути, чтобы длинный UNC-путь не скрыл причину.
         if (!string.IsNullOrWhiteSpace(filePath))
