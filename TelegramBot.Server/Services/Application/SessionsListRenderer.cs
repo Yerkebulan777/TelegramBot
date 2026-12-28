@@ -115,7 +115,8 @@ public sealed class SessionsListRenderer(
         foreach (var command in sessionCommands.Where(static c => c.HasFailureDetail))
         {
             var file = TextTruncator.Truncate(Path.GetFileName(command.FileName), 80);
-            var reason = TextTruncator.Truncate(CompletionMessageFormatter.FormatReason(command), 100);
+            // В списке одна строка на файл; предупреждение CLASH приходит многострочным.
+            var reason = TextTruncator.Truncate(CompletionMessageFormatter.FormatReason(command).ReplaceLineEndings(" "), 100);
             var label = CompletionMessageFormatter.StatusLabel(command.Status);
             var line = $"\n{label} · {command.Command} · {file}: {reason}";
             if (text.Length + line.Length > 3500)
