@@ -42,7 +42,8 @@ function Invoke-DotNetPublish {
     New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 
     Write-Host "  publish $([IO.Path]::GetFileName($ProjectPath)) → $OutputDir"
-    & dotnet publish $ProjectPath -c $Configuration -o $OutputDir --nologo
+    # Без отключения Release-publish Server снова вызвал бы этот скрипт (Directory.Build.targets).
+    & dotnet publish $ProjectPath -c $Configuration -o $OutputDir --nologo -p:BuildSignedInstaller=false
     if ($LASTEXITCODE -ne 0) {
         throw "dotnet publish failed: $ProjectPath"
     }

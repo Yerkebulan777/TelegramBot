@@ -2,17 +2,15 @@
 
   <!-- Release-сборка автоматически собирает подписанный инсталлятор.
        Якорь — TelegramBot.Server, чтобы скрипт запускался один раз на сборку решения.
-       Отключение: -p:BuildSignedInstaller=false
-       Пропускается на CI (там CI собирает неподписанный Setup через Installer.build.proj)
-       и внутри самого скрипта (TELEGRAMBOT_INSTALLER_BUILD=1) — иначе рекурсия
-       через dotnet publish. -->
+       Отключение: -p:BuildSignedInstaller=false (так же скрипт и Installer.build.proj
+       защищаются от рекурсии через dotnet publish).
+       Пропускается на CI: там собирается неподписанный Setup через Installer.build.proj. -->
 
   <PropertyGroup>
     <BuildSignedInstaller Condition="'$(BuildSignedInstaller)' == '' AND
                                      '$(MSBuildProjectName)' == 'TelegramBot.Server' AND
                                      '$(Configuration)' == 'Release' AND
                                      '$(OS)' == 'Windows_NT' AND
-                                     '$(TELEGRAMBOT_INSTALLER_BUILD)' != '1' AND
                                      '$(GITHUB_ACTIONS)' != 'true' AND
                                      '$(TF_BUILD)' != 'true' AND
                                      '$(ContinuousIntegrationBuild)' != 'true'">true</BuildSignedInstaller>
@@ -33,9 +31,9 @@
 
     <Message Importance="high" Text="Release: сборка подписанного инсталлятора ($(_SignedInstallerScript))" />
 
-    <Exec Command="&quot;$(_PowerShellExe)&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;$(_SignedInstallerScript)&quot; -Configuration $(Configuration)"
-          WorkingDirectory="$(MSBuildThisFileDirectory)"
-          EnvironmentVariables="TELEGRAMBOT_INSTALLER_BUILD=1" />
+    <!-- Сброс PSModulePath: из-под PowerShell 7 Windows PowerShell наследует чужие модули и теряет диск Cert:. -->
+    <Exec Command="set &quot;PSModulePath=&quot; &amp; &quot;$(_PowerShellExe)&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;$(_SignedInstallerScript)&quot; -Configuration $(Configuration)"
+          WorkingDirectory="$(MSBuildThisFileDirectory)" />
   </Target>
 
 </Project>
