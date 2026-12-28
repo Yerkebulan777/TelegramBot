@@ -46,7 +46,7 @@ public static class FileExistence
         timeoutCts.CancelAfter(timeout);
         var token = timeoutCts.Token;
         var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var registration = token.Register(() => completion.TrySetCanceled(token));
+        await using var registration = token.Register(() => completion.TrySetCanceled(token));
 
         void Execute()
         {
