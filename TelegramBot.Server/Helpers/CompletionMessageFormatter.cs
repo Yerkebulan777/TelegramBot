@@ -15,6 +15,9 @@ public static class CompletionMessageFormatter
     /// <summary>Лимит длины причины сбоя на один файл — чтобы стек/портянка не раздула сообщение.</summary>
     private const int MaxReasonLength = 200;
 
+    /// <summary>Лимит предупреждения CLASH: в нём список непроверенного, а не стек.</summary>
+    private const int MaxClashWarningLength = 2500;
+
     /// <summary>Жёсткий лимит текста под потолок Telegram (4096) с запасом на маркер обрыва.</summary>
     private const int MaxMessageLength = 4000;
 
@@ -180,16 +183,20 @@ public static class CompletionMessageFormatter
     }
 
     public static string FormatReason(SessionCommands command) =>
-        FormatReason(command.ErrorMessage, command.FileName, command.RootPath);
+        FormatReason(command.ErrorMessage, command.FileName, command.RootPath, IsClashWarning(command.Command, command.Status));
 
     public static string FormatReason(SessionCommandInfo command) =>
-        FormatReason(command.ErrorMessage, command.FilePath, command.RootPath);
+        FormatReason(command.ErrorMessage, command.FilePath, command.RootPath, IsClashWarning(command.CommandText, command.Status));
+
+    private static bool IsClashWarning(string commandText, string status) =>
+        commandText == CommandCodes.Clash && status == Statuses.Done;
 
     /// <summary>
     /// Оставляет первую строку причины (без стека), добавляет первый пункт блока «Ошибки:»
-    /// и обрезает до <see cref="MaxReasonLength"/>.
+    /// и обрезает до <see cref="MaxReasonLength"/>. Предупреждение CLASH остаётся всеми строками
+    /// до <see cref="MaxClashWarningLength"/>.
     /// </summary>
-    private static string FormatReason(string? errorMessage, string? filePath, string? rootPath)
+    private static string FormatReason(string? errorMessage, string? filePath, string? rootPath, bool isClashWarning)
     {
         if (string.IsNullOrWhiteSpace(errorMessage))
         {
@@ -201,7 +208,9 @@ public static class CompletionMessageFormatter
         var lines = errorMessage.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         // ClashManager пишет в первой строке только заголовок, а причину — под «Ошибки:».
         var errors = Array.IndexOf(lines, "Ошибки:");
-        errorMessage = errors >= 0 && errors + 1 < lines.Length ? $"{lines[0]} {lines[errors + 1]}" : lines[0];
+        errorMessage = isClashWarning
+            ? string.Join('\n', lines)
+            : errors >= 0 && errors + 1 < lines.Length ? $"{lines[0]} {lines[errors + 1]}" : lines[0];
 
         // Сокращаем пути, чтобы длинный UNC-путь не скрыл причину.
         if (!string.IsNullOrWhiteSpace(filePath))
@@ -233,7 +242,7 @@ public static class CompletionMessageFormatter
             .Replace("Plugin reported cancellation", "Плагин сообщил об отмене выполнения.", StringComparison.OrdinalIgnoreCase)
             .Replace("Unknown command type:", "Неизвестная команда:", StringComparison.OrdinalIgnoreCase);
 
-        return TextTruncator.Truncate(errorMessage, MaxReasonLength);
+        return TextTruncator.Truncate(errorMessage, isClashWarning ? MaxClashWarningLength : MaxReasonLength);
     }
 
     /// <summary>Гарантирует, что сообщение не превысит лимит Telegram — иначе SendAsync выбросит исключение.</summary>
