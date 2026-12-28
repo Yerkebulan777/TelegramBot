@@ -11,28 +11,6 @@ public static class FileExistence
     private const int QueueCapacity = 80;
     private static readonly ChannelWriter<Action> _checks = StartChecks();
 
-    public static async Task<List<string>> ExistingPathsAsync(
-        IEnumerable<string> paths, TimeSpan perPathTimeout, CancellationToken cancellationToken)
-    {
-        var pathList = paths.ToArray();
-        var existingFlags = new bool[pathList.Length];
-        await Parallel.ForEachAsync(
-            Enumerable.Range(0, pathList.Length),
-            new ParallelOptions { MaxDegreeOfParallelism = MaxConcurrentChecks, CancellationToken = cancellationToken },
-            async (index, ct) => existingFlags[index] = await ExistsWithinAsync(pathList[index], perPathTimeout, ct));
-
-        var existing = new List<string>();
-        for (var i = 0; i < pathList.Length; i++)
-        {
-            if (existingFlags[i])
-            {
-                existing.Add(pathList[i]);
-            }
-        }
-
-        return existing;
-    }
-
     /// <summary>Проверяет наличие файлов и за один SMB-вызов читает их <c>LastWriteTimeUtc</c>.</summary>
     public static async Task<List<(string Path, DateTime LastWriteTimeUtc)>> ExistingPathsWithWriteTimesUtcAsync(
         IEnumerable<string> paths, TimeSpan perPathTimeout, CancellationToken cancellationToken)
@@ -59,10 +37,6 @@ public static class FileExistence
 
         return existing;
     }
-
-    public static Task<bool> ExistsWithinAsync(
-        string path, TimeSpan timeout, CancellationToken cancellationToken) =>
-        RunWithinAsync(() => File.Exists(path), timeout, fallbackOnTimeout: false, cancellationToken);
 
     /// <summary>Выполняет синхронную SMB-операцию в общем ограниченном пуле воркеров.</summary>
     public static async Task<T> RunWithinAsync<T>(

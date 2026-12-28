@@ -571,7 +571,7 @@ public sealed class SlashCommandService(
                 return;
             }
 
-            var answerMessage = await outputService.SendNotificationAsync(userId, TruncateAnswer(answer), cancellationToken);
+            var answerMessage = await outputService.SendNotificationAsync(userId, TextTruncator.Truncate(answer, MaxAnswerChars, "\n\n…"), cancellationToken);
             _ = await messageTrackingService.TrackAsync(answerMessage, session, TrackedMessageKinds.AskAnswer);
         }
         finally
@@ -587,10 +587,6 @@ public sealed class SlashCommandService(
         !string.IsNullOrWhiteSpace(_llmOptions.Endpoint)
         && !string.IsNullOrWhiteSpace(_llmOptions.ApiKey)
         && !string.IsNullOrWhiteSpace(_llmOptions.Model);
-
-    private static string TruncateAnswer(string answer) =>
-        answer.Length <= MaxAnswerChars ? answer : answer[..MaxAnswerChars] + "\n\n…";
-
 
     internal async Task<bool> BeginRootPathUpdateAsync(long userId, UserSession session, CancellationToken cancellationToken = default)
     {

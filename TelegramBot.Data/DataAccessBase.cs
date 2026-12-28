@@ -1,3 +1,4 @@
+using Dapper;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -54,6 +55,31 @@ public abstract class DataAccessBase
     /// </summary>
     protected Task<NpgsqlConnection> CreateOpenConnectionAsync(CancellationToken cancellationToken = default) =>
         OpenConnectionAsync(_connectionString, cancellationToken);
+
+    /// <summary>
+    /// Открытое соединение с session-level advisory lock или <c>null</c>, если lock занят.
+    /// Закрытие соединения снимает lock.
+    /// </summary>
+    protected async Task<NpgsqlConnection?> TryOpenLockedConnectionAsync(int lockId, CancellationToken cancellationToken)
+    {
+        var conn = await CreateOpenConnectionAsync(cancellationToken);
+        try
+        {
+            if (await conn.QuerySingleAsync<bool>(new CommandDefinition(
+                    SqlQueries.Commands.TryAdvisoryLock, new { LockId = lockId }, cancellationToken: cancellationToken)))
+            {
+                return conn;
+            }
+
+            await conn.DisposeAsync();
+            return null;
+        }
+        catch
+        {
+            await conn.DisposeAsync();
+            throw;
+        }
+    }
 
     internal static async Task<NpgsqlConnection> OpenConnectionAsync(string connectionString, CancellationToken cancellationToken = default)
     {

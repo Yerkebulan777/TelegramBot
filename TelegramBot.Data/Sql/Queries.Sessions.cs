@@ -125,6 +125,18 @@ internal static partial class SqlQueries
               )
             RETURNING c.SessionId;";
 
+        // Хвост после CTE deleted_sessions: сообщения удалённых сессий становятся просроченными.
+        private const string ExpireMessagesAndCountDeletedSessions = @"
+            due_messages AS (
+                UPDATE TrackedMessages t
+                SET DeleteAfter = LEAST(t.DeleteAfter, NOW()),
+                    NextDeleteAttemptAt = NOW()
+                FROM deleted_sessions ds
+                WHERE t.SessionId = ds.SessionId
+                RETURNING t.MessageId
+            )
+            SELECT COUNT(*)::int FROM deleted_sessions;";
+
         internal const string SoftDeleteSessionsWithoutCommands = @"
             WITH deleted_sessions AS (
                 UPDATE Sessions s
@@ -140,15 +152,7 @@ internal static partial class SqlQueries
                   )
                 RETURNING s.SessionId
             ),
-            due_messages AS (
-                UPDATE TrackedMessages t
-                SET DeleteAfter = LEAST(t.DeleteAfter, NOW()),
-                    NextDeleteAttemptAt = NOW()
-                FROM deleted_sessions ds
-                WHERE t.SessionId = ds.SessionId
-                RETURNING t.MessageId
-            )
-            SELECT COUNT(*)::int FROM deleted_sessions;";
+" + ExpireMessagesAndCountDeletedSessions;
 
         internal const string SoftDeleteInactiveOlderThan = @"
             WITH deleted_sessions AS (
@@ -177,15 +181,7 @@ internal static partial class SqlQueries
                   AND c.Status != 'Deleted'
                 RETURNING c.CommandId
             ),
-            due_messages AS (
-                UPDATE TrackedMessages t
-                SET DeleteAfter = LEAST(t.DeleteAfter, NOW()),
-                    NextDeleteAttemptAt = NOW()
-                FROM deleted_sessions ds
-                WHERE t.SessionId = ds.SessionId
-                RETURNING t.MessageId
-            )
-            SELECT COUNT(*)::int FROM deleted_sessions;";
+" + ExpireMessagesAndCountDeletedSessions;
 
         internal const string PurgeNotificationOutboxByDeletedSession = @"
             DELETE FROM NotificationOutbox

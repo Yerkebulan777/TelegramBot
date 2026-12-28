@@ -1,5 +1,6 @@
 using Npgsql;
 using Telegram.Bot;
+using TelegramBot.Core.Helpers;
 using TelegramBot.Data;
 
 namespace TelegramBot.Server.Services.Infrastructure.Status;
@@ -22,32 +23,9 @@ public sealed class ServerHealthCheckService(
         new(DataAccessBase.ResolveConnectionString(configuration));
 
     /// <inheritdoc/>
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        using var timer = new PeriodicTimer(PollInterval);
-        try
-        {
-            do
-            {
-                try
-                {
-                    await CheckOnceAsync(stoppingToken);
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    logger.LogError(ex, "Health check cycle failed; retrying on next poll");
-                }
-            }
-            while (await timer.WaitForNextTickAsync(stoppingToken));
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-        }
-    }
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        PeriodicLoop.RunAsync(PollInterval, CheckOnceAsync,
+            ex => logger.LogError(ex, "Health check cycle failed; retrying on next poll"), stoppingToken);
 
     public async Task CheckOnceAsync(CancellationToken cancellationToken)
     {
@@ -141,10 +119,6 @@ public sealed class ServerHealthCheckService(
         }
     }
 
-    private static string Truncate(string message)
-    {
-        const int maxLength = 80;
-        var trimmed = message.ReplaceLineEndings(" ").Trim();
-        return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength];
-    }
+    private static string Truncate(string message) =>
+        TextTruncator.Truncate(message.ReplaceLineEndings(" ").Trim(), 80, suffix: "");
 }

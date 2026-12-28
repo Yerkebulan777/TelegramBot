@@ -107,9 +107,7 @@ public sealed class CommandOutcome(
         }
         else if (cmd.RetryCount < _workerOptions.MaxRetries)
         {
-            var baseDelay = _workerOptions.RetryDelayBaseSeconds * (1 << Math.Min(cmd.RetryCount, 10));
-            var jitterSeconds = Random.Shared.Next(0, _workerOptions.RetryDelayBaseSeconds);
-            var nextRetryAt = DateTime.UtcNow.AddSeconds(baseDelay + jitterSeconds);
+            var nextRetryAt = GetBackoffRetryAt(cmd.RetryCount);
             var newRetryCount = await TryScheduleRetryAsync(cmd, nextRetryAt, errorMessage);
             if (newRetryCount is null)
             {
@@ -127,6 +125,14 @@ public sealed class CommandOutcome(
                 cmd.CommandText, cmd.CommandId, cmd.CorrelationId, cmd.RetryCount + 1, ExitCodeFormatter.Format(exitCode), sw.ElapsedMilliseconds, errorMessage);
             return written;
         }
+    }
+
+    // Экспоненциальная пауза с jitter перед следующей попыткой.
+    private DateTime GetBackoffRetryAt(int retryCount)
+    {
+        var baseDelay = _workerOptions.RetryDelayBaseSeconds * (1 << Math.Min(retryCount, 10));
+        var jitterSeconds = Random.Shared.Next(0, _workerOptions.RetryDelayBaseSeconds);
+        return DateTime.UtcNow.AddSeconds(baseDelay + jitterSeconds);
     }
 
     internal async Task<bool> CompleteCommandAsync(
@@ -151,9 +157,7 @@ public sealed class CommandOutcome(
         try
         {
             // Инкремент RetryCount + экспоненциальная пауза: иначе сбой записи крутит reclaim каждые 15 с бесконечно.
-            var baseDelay = _workerOptions.RetryDelayBaseSeconds * (1 << Math.Min(cmd.RetryCount, 10));
-            var jitterSeconds = Random.Shared.Next(0, _workerOptions.RetryDelayBaseSeconds);
-            var nextRetryAt = DateTime.UtcNow.AddSeconds(baseDelay + jitterSeconds);
+            var nextRetryAt = GetBackoffRetryAt(cmd.RetryCount);
             var retryCount = await commandDataService.ScheduleRetryAsync(
                 cmd.CommandId, cmd.Lease, nextRetryAt, "Command persistence failed");
             if (retryCount is not null)

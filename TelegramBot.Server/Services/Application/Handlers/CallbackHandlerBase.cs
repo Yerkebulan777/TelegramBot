@@ -1,5 +1,6 @@
 using TelegramBot.Core.Config;
 using TelegramBot.Core.Models;
+using TelegramBot.Server.Services.Infrastructure.Telegram;
 
 namespace TelegramBot.Server.Services.Application.Handlers;
 
@@ -44,5 +45,18 @@ public abstract class CallbackHandlerBase(ILogger logger)
         Logger.LogWarning("Rejected {Action} outside root. User={Username} ({UserId}), Path={Path}",
             action, context.Username, context.UserId, path);
         return false;
+    }
+
+    /// <summary><see cref="ValidatePathWithinRoot"/> с готовым ответом пользователю. <c>true</c> — путь отклонён.</summary>
+    protected async Task<bool> RejectOutsideRootAsync(
+        TelegramOutputService outputService, CallbackContext context, string rootPath, string? path, string action)
+    {
+        if (ValidatePathWithinRoot(rootPath, path, action, context))
+        {
+            return false;
+        }
+
+        await outputService.AnswerCallbackAsync(context, "⚠ Недопустимый путь.");
+        return true;
     }
 }

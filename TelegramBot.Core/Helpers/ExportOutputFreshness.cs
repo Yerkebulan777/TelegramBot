@@ -234,26 +234,20 @@ public static class ExportOutputFreshness
 
         // Промах у DWG всегда: каталог экспорта содержит имя модели, т.е. свой у каждого файла
         // (ExportPathResolver). Поэтому лист проверяется сейчас, а каталог выше и его предки — по кешу.
-        withinRoot = FileSystemOptions.IsPathWithinRoot(normalizedRoot, exportDirectory,
-            parent => IsDirectoryWithinRootCached(normalizedRoot, parent));
-        if (RootValidationCache.Count >= MaxRootValidationCacheEntries)
-        {
-            RootValidationCache.Clear();
-        }
-
-        RootValidationCache[key] = withinRoot;
-        return withinRoot;
+        return Remember(key, FileSystemOptions.IsPathWithinRoot(normalizedRoot, exportDirectory,
+            parent => IsDirectoryWithinRootCached(normalizedRoot, parent)));
     }
 
     private static bool IsDirectoryWithinRootCached(string normalizedRoot, string directory)
     {
         var key = (normalizedRoot, directory);
-        if (RootValidationCache.TryGetValue(key, out var withinRoot))
-        {
-            return withinRoot;
-        }
+        return RootValidationCache.TryGetValue(key, out var withinRoot)
+            ? withinRoot
+            : Remember(key, FileSystemOptions.IsPathWithinRoot(normalizedRoot, directory));
+    }
 
-        withinRoot = FileSystemOptions.IsPathWithinRoot(normalizedRoot, directory);
+    private static bool Remember((string RootPath, string ExportDirectory) key, bool withinRoot)
+    {
         if (RootValidationCache.Count >= MaxRootValidationCacheEntries)
         {
             RootValidationCache.Clear();

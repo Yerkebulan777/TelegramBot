@@ -16,28 +16,8 @@ public sealed class CommandDataService(
     : DataAccessBase(ResolveConnectionString(configuration), logger)
 {
     /// <summary>Захватывает машинный advisory lock единственного Worker. Успех — открытое соединение, закрытие которого снимает lock.</summary>
-    public async Task<NpgsqlConnection?> TryAcquireWorkerProcessLockAsync(CancellationToken cancellationToken = default)
-    {
-        var conn = await CreateOpenConnectionAsync(cancellationToken);
-        try
-        {
-            var locked = await conn.QuerySingleAsync<bool>(new CommandDefinition(
-                $"SELECT pg_try_advisory_lock({AdvisoryLockIds.WorkerProcess});",
-                cancellationToken: cancellationToken));
-            if (!locked)
-            {
-                await conn.DisposeAsync();
-                return null;
-            }
-
-            return conn;
-        }
-        catch
-        {
-            await conn.DisposeAsync();
-            throw;
-        }
-    }
+    public Task<NpgsqlConnection?> TryAcquireWorkerProcessLockAsync(CancellationToken cancellationToken = default) =>
+        TryOpenLockedConnectionAsync(AdvisoryLockIds.WorkerProcess, cancellationToken);
 
     /// <summary>Забирает pending команды для выполнения.</summary>
     public async Task<IReadOnlyList<PendingCommand>> ClaimPendingCommandsAsync(int limit = 50, int leaseTimeoutMinutes = 5)
@@ -347,12 +327,8 @@ public sealed class CommandDataService(
     {
         try
         {
-            await using var conn = await CreateOpenConnectionAsync();
-
-            var locked = await conn.QuerySingleAsync<bool>(
-                SqlQueries.Commands.TryAdvisoryLock, new { LockId = AdvisoryLockIds.LeaseCleanup });
-
-            if (!locked)
+            await using var conn = await TryOpenLockedConnectionAsync(AdvisoryLockIds.LeaseCleanup, CancellationToken.None);
+            if (conn is null)
             {
                 Logger.LogDebug("Advisory lock for '{Description}' not acquired — another worker is processing", description);
                 return false;

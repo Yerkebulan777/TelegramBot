@@ -1,6 +1,7 @@
 using Dapper;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 using System.Text.Json;
 using TelegramBot.Core.Models;
 
@@ -59,20 +60,9 @@ public sealed class RootPathDataService(
             await using var conn = await CreateOpenConnectionAsync();
             await using var tx = await conn.BeginTransactionAsync(cancellationToken);
 
-            _ = await conn.ExecuteAsync(new CommandDefinition(
-                SqlQueries.RuntimeSettings.LockRootPathAdministration,
-                transaction: tx,
-                cancellationToken: cancellationToken));
-
-            var administratorValue = await conn.QuerySingleOrDefaultAsync<string>(new CommandDefinition(
-                SqlQueries.RuntimeSettings.GetRootPathAdministratorUserId,
-                transaction: tx,
-                cancellationToken: cancellationToken));
-
             // Администратор — первый написавший боту (TryClaimAdministrationAsync) или конфигурация
             // (сидится при старте Server); отправивший путь админом не становится.
-            if (administratorValue is null
-                || !long.TryParse(administratorValue, out var administratorUserId) || administratorUserId != updatedByUserId)
+            if (!await LockAndCheckAdministratorAsync(conn, tx, updatedByUserId, cancellationToken))
             {
                 return RootPathUpdateResult.NotAdministrator;
             }
@@ -126,17 +116,7 @@ public sealed class RootPathDataService(
         {
             await using var conn = await CreateOpenConnectionAsync();
             await using var tx = await conn.BeginTransactionAsync(cancellationToken);
-            _ = await conn.ExecuteAsync(new CommandDefinition(
-                SqlQueries.RuntimeSettings.LockRootPathAdministration,
-                transaction: tx,
-                cancellationToken: cancellationToken));
-
-            var administratorValue = await conn.QuerySingleOrDefaultAsync<string>(new CommandDefinition(
-                SqlQueries.RuntimeSettings.GetRootPathAdministratorUserId,
-                transaction: tx,
-                cancellationToken: cancellationToken));
-            if (administratorValue is null
-                || !long.TryParse(administratorValue, out var administratorUserId) || administratorUserId != userId)
+            if (!await LockAndCheckAdministratorAsync(conn, tx, userId, cancellationToken))
             {
                 return PendingRootPathChangeDecisionResult.NotAdministrator;
             }
@@ -176,6 +156,23 @@ public sealed class RootPathDataService(
             Logger.LogWarning(ex, "Failed to decide pending root path change: id={ChangeId}, user={UserId}", changeId, userId);
             return PendingRootPathChangeDecisionResult.Failed;
         }
+    }
+
+    /// <summary>Берёт lock администрирования до конца транзакции и проверяет, что пользователь — администратор.</summary>
+    private static async Task<bool> LockAndCheckAdministratorAsync(
+        NpgsqlConnection conn, NpgsqlTransaction tx, long userId, CancellationToken cancellationToken)
+    {
+        _ = await conn.ExecuteAsync(new CommandDefinition(
+            SqlQueries.RuntimeSettings.LockRootPathAdministration,
+            transaction: tx,
+            cancellationToken: cancellationToken));
+
+        var value = await conn.QuerySingleOrDefaultAsync<string>(new CommandDefinition(
+            SqlQueries.RuntimeSettings.GetRootPathAdministratorUserId,
+            transaction: tx,
+            cancellationToken: cancellationToken));
+
+        return long.TryParse(value, out var administratorUserId) && administratorUserId == userId;
     }
 
     private static PendingRootPathChange? DeserializePendingChange(string? serializedChange)

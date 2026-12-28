@@ -80,9 +80,9 @@ public sealed class ProjectCleanupHandler(
             return;
         }
 
-        if (!ValidatePathWithinRoot(root, project, "cleanup", context))
+        // null отклоняет сама проверка; второе условие — для nullable-анализа.
+        if (await RejectOutsideRootAsync(outputService, context, root, project, "cleanup") || project is null)
         {
-            await outputService.AnswerCallbackAsync(context, "⚠ Недопустимый путь.");
             return;
         }
 

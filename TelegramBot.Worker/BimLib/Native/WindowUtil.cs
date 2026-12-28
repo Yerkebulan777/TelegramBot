@@ -26,6 +26,9 @@ internal static class WindowUtil
         return User32.GetWindowThreadProcessIdSafe(hwnd);
     }
 
+    private static bool HasClassName(IntPtr hwnd, string? className) =>
+        className is null || string.Equals(GetWindowClassName(hwnd), className, StringComparison.Ordinal);
+
     /// <summary>
     /// Перечисляет все top-level окна, соответствующие указанным критериям.
     /// </summary>
@@ -42,13 +45,9 @@ internal static class WindowUtil
                     return true;
                 }
 
-                if (className != null)
+                if (!HasClassName(hwnd, className))
                 {
-                    var actualClass = GetWindowClassName(hwnd);
-                    if (!string.Equals(actualClass, className, StringComparison.Ordinal))
-                    {
-                        return true;
-                    }
+                    return true;
                 }
 
                 if (processId.HasValue)
@@ -84,13 +83,9 @@ internal static class WindowUtil
         {
             try
             {
-                if (className != null)
+                if (!HasClassName(hwnd, className))
                 {
-                    var actualClass = GetWindowClassName(hwnd);
-                    if (!string.Equals(actualClass, className, StringComparison.Ordinal))
-                    {
-                        return true;
-                    }
+                    return true;
                 }
 
                 result.Add(hwnd);

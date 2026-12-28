@@ -2,6 +2,7 @@ using System.Text;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.ReplyMarkups;
 using TelegramBot.Core.Constants;
+using TelegramBot.Core.Helpers;
 using TelegramBot.Core.Models;
 using TelegramBot.Data;
 using TelegramBot.Server.Helpers;
@@ -111,18 +112,10 @@ public sealed class SessionsListRenderer(
 
         // StringBuilder вместо += : нет квадратичного пересоздания строки по каждому файлу.
         var text = new StringBuilder($"{header}\n━━━━━━━━━━━━━━━━━━━━\n{commandsText}");
-        foreach (var command in sessionCommands.Where(c => c.Status == Statuses.Failed
-                     || !string.IsNullOrWhiteSpace(c.ErrorMessage)))
+        foreach (var command in sessionCommands.Where(static c => c.HasFailureDetail))
         {
-            var file = Path.GetFileName(command.FileName);
-            if (file.Length > 80) file = file[..77] + "…";
-            var reason = CompletionMessageFormatter.FormatReason(new SessionCommandInfo
-            {
-                FilePath = command.FileName,
-                RootPath = command.RootPath,
-                ErrorMessage = command.ErrorMessage
-            });
-            if (reason.Length > 100) reason = reason[..99] + "…";
+            var file = TextTruncator.Truncate(Path.GetFileName(command.FileName), 80);
+            var reason = TextTruncator.Truncate(CompletionMessageFormatter.FormatReason(command), 100);
             var label = CompletionMessageFormatter.StatusLabel(command.Status);
             var line = $"\n{label} · {command.Command} · {file}: {reason}";
             if (text.Length + line.Length > 3500)

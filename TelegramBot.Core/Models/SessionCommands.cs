@@ -1,3 +1,5 @@
+using TelegramBot.Core.Constants;
+
 namespace TelegramBot.Core.Models;
 
 /// <summary>Команда внутри сессии.</summary>
@@ -10,4 +12,7 @@ public sealed class SessionCommands
     public string? RootPath { get; set; }
     public int CommandId { get; set; }
     public bool IsUpToDate { get; set; }
+
+    /// <summary>Есть что объяснить пользователю: сбой или предупреждение.</summary>
+    public bool HasFailureDetail => Status == Statuses.Failed || !string.IsNullOrWhiteSpace(ErrorMessage);
 }

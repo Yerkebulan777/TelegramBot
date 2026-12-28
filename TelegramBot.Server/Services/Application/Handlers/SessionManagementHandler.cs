@@ -200,14 +200,9 @@ public sealed class SessionManagementHandler(
         ]]);
 
         var detail = $"{command.Command}: {Path.GetFileName(command.FileName)}";
-        if (command.Status == Statuses.Failed || !string.IsNullOrWhiteSpace(command.ErrorMessage))
+        if (command.HasFailureDetail)
         {
-            var reason = CompletionMessageFormatter.FormatReason(new SessionCommandInfo
-            {
-                FilePath = command.FileName,
-                RootPath = command.RootPath,
-                ErrorMessage = command.ErrorMessage
-            });
+            var reason = CompletionMessageFormatter.FormatReason(command);
             var label = CompletionMessageFormatter.StatusLabel(command.Status);
             detail += $"\n{label}: {reason}";
         }

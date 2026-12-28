@@ -2,6 +2,7 @@ using Microsoft.Extensions.Options;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using TelegramBot.Core.Config;
+using TelegramBot.Core.Helpers;
 using TelegramBot.Data;
 using TelegramBot.BimLib.Monitor;
 
@@ -98,7 +99,7 @@ public sealed class CommandExecutionService(
     }
 
     /// <summary>
-    /// Мониторинг процессов на <see cref="PeriodicTimer"/> с обработкой ошибок итерации и shutdown.
+    /// Мониторинг процессов на <see cref="PeriodicLoop"/>.
     /// </summary>
     private Task StartPeriodicBackgroundTaskAsync()
     {
@@ -113,26 +114,12 @@ public sealed class CommandExecutionService(
                 return;
             }
 
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(intervalSeconds));
-
-            try
-            {
-                while (await timer.WaitForNextTickAsync(ct))
-                {
-                    try
-                    {
-                        await CheckProcessesHealthAsync(ct);
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-                    {
-                        logger.LogError(ex, "Error in {Cycle}", "process monitor");
-                    }
-                }
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                // штатное завершение
-            }
+            await PeriodicLoop.RunAsync(
+                TimeSpan.FromSeconds(intervalSeconds),
+                CheckProcessesHealthAsync,
+                ex => logger.LogError(ex, "Error in {Cycle}", "process monitor"),
+                ct,
+                runOnStart: false);
         });
     }
 

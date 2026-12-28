@@ -161,22 +161,8 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
         return new InlineKeyboardMarkup(buttons);
     }
 
-    private static string FormatProjectButtonName(string name)
-    {
-        const string suffix = "...";
-        if (name.Length <= _projectButtonNameLength)
-        {
-            return name.PadRight(_projectButtonNameLength);
-        }
-
-        var prefixLength = _projectButtonNameLength - suffix.Length;
-        if (char.IsHighSurrogate(name[prefixLength - 1]) && char.IsLowSurrogate(name[prefixLength]))
-        {
-            prefixLength--;
-        }
-
-        return name[..prefixLength].PadRight(_projectButtonNameLength - suffix.Length) + suffix;
-    }
+    private static string FormatProjectButtonName(string name) =>
+        TextTruncator.Truncate(name, _projectButtonNameLength, "...").PadRight(_projectButtonNameLength);
 
     private static InlineKeyboardMarkup BuildSectionKeyboard(
         UserSession session, IReadOnlyList<SelectionEntry> entries, string path)
@@ -293,7 +279,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
     {
         var result = new List<string>(100);
 
-        try
+        return Scan(path, result, () =>
         {
             foreach (var dir in Directory.EnumerateDirectories(path, "*", _enumOptions))
             {
@@ -311,43 +297,37 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
             }
 
             return result;
-        }
-        catch (DirectoryNotFoundException)
-        {
-            return result;
-        }
-        catch (IOException ex)
-        {
-            logger.LogWarning(ex, "Scan project folders fail: {Path}", path);
-            return null;
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            logger.LogWarning(ex, "Access denied scanning project folders: {Path}", path);
-            return null;
-        }
+        });
     }
 
     /// <summary>Папки разделов внутри ProjectDirectoryName, имя которых содержит известный acronym.</summary>
-    private List<string>? GetSectionFolders(string path)
+    private List<string>? GetSectionFolders(string path) =>
+        Scan<List<string>>(path, [], () =>
+            [.. Directory.GetDirectories(path, "*", _enumOptions)
+                .Where(static dir => !Path.GetFileName(dir.AsSpan()).Contains('#') && ContainsSectionAcronym(Path.GetFileName(dir)))]);
+
+    /// <summary>
+    /// Обход сетевой папки. Папки нет — <paramref name="whenMissing"/>; подвели сеть или права — <c>null</c>,
+    /// чтобы неполный список не заменил кнопки на экране.
+    /// </summary>
+    private T? Scan<T>(string path, T whenMissing, Func<T?> scan) where T : class
     {
         try
         {
-            return [.. Directory.GetDirectories(path, "*", _enumOptions)
-                .Where(static dir => !Path.GetFileName(dir.AsSpan()).Contains('#') && ContainsSectionAcronym(Path.GetFileName(dir)))];
+            return scan();
         }
         catch (DirectoryNotFoundException)
         {
-            return [];
+            return whenMissing;
         }
         catch (IOException ex)
         {
-            logger.LogWarning(ex, "Scan section folders fail: {Path}", path);
+            logger.LogWarning(ex, "Scan folder fail: {Path}", path);
             return null;
         }
         catch (UnauthorizedAccessException ex)
         {
-            logger.LogWarning(ex, "Access denied scanning section folders: {Path}", path);
+            logger.LogWarning(ex, "Access denied scanning folder: {Path}", path);
             return null;
         }
     }
@@ -360,94 +340,57 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
     {
         var parent = Path.GetDirectoryName(currentPath);
         var parentDir = parent != null ? Path.GetFileName(parent) : null;
+        var empty = new SelectionScreenSnapshot(currentPath, SelectionFlow.Level.Files, []);
 
         if (parent != null && string.Equals(parentDir, _options.RvtDirectoryName, StringComparison.OrdinalIgnoreCase))
         {
-            try
+            return Scan(currentPath, empty, () =>
             {
-                var subfolderInfo = new DirectoryInfo(currentPath);
-                var files = RevitFileDeduplicator.Deduplicate(CollectRevitFiles(subfolderInfo));
+                var files = RevitFileDeduplicator.Deduplicate(CollectRevitFiles(new DirectoryInfo(currentPath)));
                 var entries = files.Select(static path => new SelectionEntry(path, IsDirectory: false)).ToList();
                 return new SelectionScreenSnapshot(currentPath, SelectionFlow.Level.Files, entries);
-            }
-            catch (DirectoryNotFoundException)
-            {
-                return new SelectionScreenSnapshot(currentPath, SelectionFlow.Level.Files, []);
-            }
-            catch (IOException ex)
-            {
-                logger.LogWarning(ex, "Scan RVT subfolder fail: {SubfolderPath}", currentPath);
-                return null;
-            }
-            catch (UnauthorizedAccessException ex)
-            {
-                logger.LogWarning(ex, "Access denied: {SubfolderPath}", currentPath);
-                return null;
-            }
+            });
         }
 
         var rvtDir = Path.Combine(currentPath, _options.RvtDirectoryName);
+        return Scan(rvtDir, empty, () => ScanRvtDirectory(currentPath, rvtDir));
+    }
 
+    private SelectionScreenSnapshot? ScanRvtDirectory(string currentPath, string rvtDir)
+    {
         var mandatoryOnly = new List<string>(10);
         var sectionMatched = new List<string>(10);
         var candidateSubfolders = new List<DirectoryInfo>();
 
-        try
+        var root = new DirectoryInfo(rvtDir);
+        foreach (var entry in root.EnumerateFileSystemInfos("*", _enumOptions))
         {
-            var root = new DirectoryInfo(rvtDir);
-            foreach (var entry in root.EnumerateFileSystemInfos("*", _enumOptions))
+            if (entry is FileInfo fileInfo)
             {
-                if (entry is FileInfo fileInfo)
+                if (fileInfo.Extension.Equals(".rvt", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (fileInfo.Extension.Equals(".rvt", StringComparison.OrdinalIgnoreCase))
-                    {
-                        TryAddRevitFile(fileInfo, mandatoryOnly, sectionMatched);
-                    }
-                }
-                else if (entry is DirectoryInfo subDir && !IsIgnoredSubfolder(subDir.Name))
-                {
-                    candidateSubfolders.Add(subDir);
+                    TryAddRevitFile(fileInfo, mandatoryOnly, sectionMatched);
                 }
             }
-        }
-        catch (DirectoryNotFoundException)
-        {
-            return new SelectionScreenSnapshot(currentPath, SelectionFlow.Level.Files, []);
-        }
-        catch (IOException ex)
-        {
-            logger.LogWarning(ex, "Scan RVT dirInfo fail: {RvtDir}", rvtDir);
-            return null;
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            logger.LogWarning(ex, "Access denied: {RvtDir}", rvtDir);
-            return null;
+            else if (entry is DirectoryInfo subDir && !IsIgnoredSubfolder(subDir.Name))
+            {
+                candidateSubfolders.Add(subDir);
+            }
         }
 
         var validSubfolders = new List<string>(10);
         foreach (var subDir in candidateSubfolders)
         {
-            try
+            // Удалённая после обхода подпапка пуста; при сбое сети неполный список отдавать нельзя.
+            var files = Scan<List<string>>(subDir.FullName, [], () => CollectRevitFiles(subDir));
+            if (files is null)
             {
-                if (CollectRevitFiles(subDir).Count > 0)
-                {
-                    validSubfolders.Add(subDir.FullName);
-                }
-            }
-            catch (DirectoryNotFoundException)
-            {
-                // Подпапку удалили после обхода — показывать нечего.
-            }
-            catch (IOException ex)
-            {
-                // Неполный список нельзя отдавать: подпапка с моделями не попадёт на экран.
-                logger.LogWarning(ex, "Scan RVT subfolder fail: {SubfolderPath}", subDir.FullName);
                 return null;
             }
-            catch (UnauthorizedAccessException ex)
+
+            if (files.Count > 0)
             {
-                logger.LogWarning(ex, "Access denied: {SubfolderPath}", subDir.FullName);
+                validSubfolders.Add(subDir.FullName);
             }
         }
 

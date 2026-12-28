@@ -50,55 +50,17 @@ public sealed class FileSystemOptions
     }
 
     /// <summary>Проверяет, что путь находится внутри указанной корневой директории.</summary>
-    public static bool IsPathWithinRoot(string rootPath, string path)
-    {
-        if (string.IsNullOrWhiteSpace(rootPath) || string.IsNullOrWhiteSpace(path))
-        {
-            return false;
-        }
-
-        try
-        {
-            var root = NormalizePath(rootPath);
-            var candidate = NormalizePath(path);
-
-            if (!candidate.Equals(root, StringComparison.OrdinalIgnoreCase)
-                && !candidate.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            return !HasReparseAncestor(candidate, root);
-        }
-        catch
-        {
-            return false;
-        }
-    }
+    public static bool IsPathWithinRoot(string rootPath, string path) =>
+        CheckWithinRoot(rootPath, path, static (candidate, root) => !HasReparseAncestor(candidate, root));
 
     /// <summary>
     /// Вариант <see cref="IsPathWithinRoot"/> для многих листьев в одном каталоге (экспорт DWG лежит
     /// в каталоге имени модели): сам путь проверяется всегда, а вердикт по каталогу выше берёт
     /// <paramref name="parentIsWithinRoot"/> — например, из кеша.
     /// </summary>
-    public static bool IsPathWithinRoot(string rootPath, string path, Func<string, bool> parentIsWithinRoot)
-    {
-        if (string.IsNullOrWhiteSpace(rootPath) || string.IsNullOrWhiteSpace(path))
+    public static bool IsPathWithinRoot(string rootPath, string path, Func<string, bool> parentIsWithinRoot) =>
+        CheckWithinRoot(rootPath, path, (candidate, root) =>
         {
-            return false;
-        }
-
-        try
-        {
-            var root = NormalizePath(rootPath);
-            var candidate = NormalizePath(path);
-
-            if (!candidate.Equals(root, StringComparison.OrdinalIgnoreCase)
-                && !candidate.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
             // Лист — тот же критерий, что первый шаг HasReparseAncestor.
             if (IsReparsePoint(candidate))
             {
@@ -112,6 +74,28 @@ public sealed class FileSystemOptions
 
             var parent = Path.GetDirectoryName(candidate);
             return parent is not null && parentIsWithinRoot(parent);
+        });
+
+    // Лексический префикс и fail-closed общие; что проверять в ФС, решает fileSystemCheck.
+    private static bool CheckWithinRoot(string rootPath, string path, Func<string, string, bool> fileSystemCheck)
+    {
+        if (string.IsNullOrWhiteSpace(rootPath) || string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            var root = NormalizePath(rootPath);
+            var candidate = NormalizePath(path);
+
+            if (!candidate.Equals(root, StringComparison.OrdinalIgnoreCase)
+                && !candidate.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return fileSystemCheck(candidate, root);
         }
         catch
         {
@@ -120,24 +104,20 @@ public sealed class FileSystemOptions
     }
 
     // Junction/symlink, которым является сам файл или каталог пути.
-    private static bool IsReparsePoint(string candidate)
-    {
-        if (File.Exists(candidate)
-            && new FileInfo(candidate).Attributes.HasFlag(FileAttributes.ReparsePoint))
-        {
-            return true;
-        }
+    private static bool IsReparsePoint(string candidate) =>
+        IsReparseFile(candidate) || IsReparseDirectory(new DirectoryInfo(candidate));
 
-        var directory = new DirectoryInfo(candidate);
-        return directory.Exists && directory.Attributes.HasFlag(FileAttributes.ReparsePoint);
-    }
+    private static bool IsReparseFile(string path) =>
+        File.Exists(path) && new FileInfo(path).Attributes.HasFlag(FileAttributes.ReparsePoint);
+
+    private static bool IsReparseDirectory(DirectoryInfo directory) =>
+        directory.Exists && directory.Attributes.HasFlag(FileAttributes.ReparsePoint);
 
     // Junction/symlink в любом компоненте пути (включая сам корень) выводит наружу,
     // лексический префикс этого не видит.
     private static bool HasReparseAncestor(string candidate, string root)
     {
-        if (File.Exists(candidate)
-            && new FileInfo(candidate).Attributes.HasFlag(FileAttributes.ReparsePoint))
+        if (IsReparseFile(candidate))
         {
             return true;
         }
@@ -145,7 +125,7 @@ public sealed class FileSystemOptions
         DirectoryInfo? current = new DirectoryInfo(candidate);
         while (current is not null)
         {
-            if (current.Exists && current.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            if (IsReparseDirectory(current))
             {
                 return true;
             }

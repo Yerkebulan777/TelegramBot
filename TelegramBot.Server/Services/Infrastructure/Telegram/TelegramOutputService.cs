@@ -228,21 +228,19 @@ public sealed class TelegramOutputService(
         // поймать permanent-ошибку «reply markup is too long» и сразу упасть в
         // fallback на plain-text (без клавиатуры). Для остальных transient-ошибок
         // (429, сетевые) — делегируем в ExecuteWithRetryAsync.
+        Task<Message> SendAsync(InlineKeyboardMarkup? markup) => botClient.SendMessage(
+            chatId: userId, text: message, replyMarkup: markup, parseMode: ParseMode.Markdown, cancellationToken: cancellationToken);
+
         try
         {
-            return await botClient.SendMessage(
-                chatId: userId, text: message, replyMarkup: keyboard, parseMode: ParseMode.Markdown, cancellationToken: cancellationToken);
+            return await SendAsync(keyboard);
         }
         catch (ApiRequestException ex) when (IsReplyMarkupTooLong(ex))
         {
             logger.LogWarning(
                 "Reply markup too long: {UserId}, fallback text-only",
                 userId);
-            return await ExecuteWithRetryAsync(
-                () => botClient.SendMessage(
-                    chatId: userId, text: message, parseMode: ParseMode.Markdown, cancellationToken: cancellationToken),
-                userId,
-                cancellationToken);
+            return await ExecuteWithRetryAsync(() => SendAsync(null), userId, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -251,11 +249,7 @@ public sealed class TelegramOutputService(
         catch (Exception)
         {
             // Transient-ошибка — попадаем в retry-цикл (429, сетевые и т.п.).
-            return await ExecuteWithRetryAsync(
-                () => botClient.SendMessage(
-                    chatId: userId, text: message, replyMarkup: keyboard, parseMode: ParseMode.Markdown, cancellationToken: cancellationToken),
-                userId,
-                cancellationToken);
+            return await ExecuteWithRetryAsync(() => SendAsync(keyboard), userId, cancellationToken);
         }
     }
 

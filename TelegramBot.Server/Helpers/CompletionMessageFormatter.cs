@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using TelegramBot.Core.Constants;
+using TelegramBot.Core.Helpers;
 using TelegramBot.Core.Models;
 
 namespace TelegramBot.Server.Helpers;
@@ -178,10 +179,15 @@ public static class CompletionMessageFormatter
         }
     }
 
+    public static string FormatReason(SessionCommands command) =>
+        FormatReason(command.ErrorMessage, command.FileName, command.RootPath);
+
+    public static string FormatReason(SessionCommandInfo command) =>
+        FormatReason(command.ErrorMessage, command.FilePath, command.RootPath);
+
     /// <summary>Оставляет первую строку причины (без стека) и обрезает до <see cref="MaxReasonLength"/>.</summary>
-    public static string FormatReason(SessionCommandInfo command)
+    private static string FormatReason(string? errorMessage, string? filePath, string? rootPath)
     {
-        var errorMessage = command.ErrorMessage;
         if (string.IsNullOrWhiteSpace(errorMessage))
         {
             return "Исполнитель не сообщил причину. Обратитесь к администратору с этим заданием.";
@@ -197,21 +203,21 @@ public static class CompletionMessageFormatter
         }
 
         // Сокращаем пути, чтобы длинный UNC-путь не скрыл причину.
-        if (!string.IsNullOrWhiteSpace(command.FilePath))
+        if (!string.IsNullOrWhiteSpace(filePath))
         {
-            var replacement = Path.GetFileName(command.FilePath);
+            var replacement = Path.GetFileName(filePath);
             if (string.IsNullOrWhiteSpace(replacement))
             {
-                replacement = command.FilePath;
+                replacement = filePath;
             }
 
-            errorMessage = errorMessage.Replace(command.FilePath, replacement, StringComparison.OrdinalIgnoreCase)
-                .Replace(command.FilePath.Replace('\\', '/'), replacement, StringComparison.OrdinalIgnoreCase);
+            errorMessage = errorMessage.Replace(filePath, replacement, StringComparison.OrdinalIgnoreCase)
+                .Replace(filePath.Replace('\\', '/'), replacement, StringComparison.OrdinalIgnoreCase);
         }
 
-        if (!string.IsNullOrWhiteSpace(command.RootPath))
+        if (!string.IsNullOrWhiteSpace(rootPath))
         {
-            var root = command.RootPath.TrimEnd('\\', '/');
+            var root = rootPath.TrimEnd('\\', '/');
             errorMessage = errorMessage.Replace(root + "\\", "", StringComparison.OrdinalIgnoreCase)
                 .Replace(root.Replace('\\', '/') + "/", "", StringComparison.OrdinalIgnoreCase);
         }
@@ -226,9 +232,7 @@ public static class CompletionMessageFormatter
             .Replace("Plugin reported cancellation", "Плагин сообщил об отмене выполнения.", StringComparison.OrdinalIgnoreCase)
             .Replace("Unknown command type:", "Неизвестная команда:", StringComparison.OrdinalIgnoreCase);
 
-        return errorMessage.Length > MaxReasonLength
-            ? $"{errorMessage.AsSpan(0, MaxReasonLength)}…"
-            : errorMessage;
+        return TextTruncator.Truncate(errorMessage, MaxReasonLength);
     }
 
     /// <summary>Гарантирует, что сообщение не превысит лимит Telegram — иначе SendAsync выбросит исключение.</summary>

@@ -30,29 +30,8 @@ public sealed class NotificationSenderService(
     {
         logger.LogInformation("Notification sender start");
         await schemaReadyGate.WaitAsync(stoppingToken);
-        using var timer = new PeriodicTimer(PollInterval);
-        try
-        {
-            do
-            {
-                try
-                {
-                    await DrainAsync(stoppingToken);
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    logger.LogError(ex, "Notification cycle failed; retrying on next poll");
-                }
-            }
-            while (await timer.WaitForNextTickAsync(stoppingToken));
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-        }
+        await PeriodicLoop.RunAsync(PollInterval, DrainAsync,
+            ex => logger.LogError(ex, "Notification cycle failed; retrying on next poll"), stoppingToken);
         logger.LogInformation("Notification sender stop");
     }
 

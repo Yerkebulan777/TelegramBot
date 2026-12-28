@@ -1,5 +1,6 @@
 using Telegram.Bot.Types.ReplyMarkups;
 using TelegramBot.Core.Constants;
+using TelegramBot.Core.Helpers;
 using TelegramBot.Core.Models;
 using TelegramBot.Server.Helpers;
 using TelegramBot.Server.Models;
@@ -15,6 +16,9 @@ public sealed class KeyboardBuilder(FileSystemBrowser fileNavigationService)
     /// </summary>
     public const int SessionsPageSize = 15;
     private const int MaxListButtonTextLength = 64;
+
+    private static string TruncateListButtonText(string text) =>
+        TextTruncator.Truncate(text, MaxListButtonTextLength, "...");
 
     public Task<SelectionScreenSnapshot?> LoadSelectionScreenAsync(UserSession session, CancellationToken cancellationToken = default) =>
         fileNavigationService.LoadSelectionScreenAsync(session.RootPath, session.Selection.CurrentPath, cancellationToken);
@@ -150,11 +154,9 @@ public sealed class KeyboardBuilder(FileSystemBrowser fileNavigationService)
                 ]);
         }
 
-        var visibleCommands = string.IsNullOrEmpty(selectedFilter)
-            || string.Equals(selectedFilter, "ALL", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(selectedFilter, "SUMMARY", StringComparison.OrdinalIgnoreCase)
-            ? sessionCommands
-            : sessionCommands.Where(c => string.Equals(c.Command, selectedFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+        var visibleCommands = isFiltered
+            ? sessionCommands.Where(c => string.Equals(c.Command, selectedFilter, StringComparison.OrdinalIgnoreCase)).ToList()
+            : sessionCommands;
 
         var (clampedFilePage, totalFilePages) = Pagination.Calculate(visibleCommands.Count, page, SessionsPageSize);
 
@@ -226,14 +228,6 @@ public sealed class KeyboardBuilder(FileSystemBrowser fileNavigationService)
         }
 
         return navRow.Count > 0 ? navRow : null;
-    }
-
-    private static string TruncateListButtonText(string text)
-    {
-        const string suffix = "...";
-        return text.Length <= MaxListButtonTextLength
-            ? text
-            : text[..(MaxListButtonTextLength - suffix.Length)] + suffix;
     }
 
     private static InlineKeyboardMarkup BuildAutomationCommandsKeyboard(

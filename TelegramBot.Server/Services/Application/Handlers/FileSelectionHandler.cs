@@ -69,6 +69,16 @@ public sealed class FileSelectionHandler(
         return loaded;
     }
 
+    /// <summary>
+    /// Экран, на кнопку которого нажали. <c>null</c> — сообщение устарело или папка не ответила; ответ уже отправлен.
+    /// </summary>
+    private async Task<SelectionScreenSnapshot?> GetActiveScreenAsync(
+        CallbackContext context, CancellationToken cancellationToken) =>
+        await IsStaleSelectionMessageAsync(context) ? null : await GetOrLoadScreenAsync(context, cancellationToken);
+
+    private Task<bool> RejectOutsideRootAsync(CallbackContext context, string? path, string action) =>
+        RejectOutsideRootAsync(outputService, context, context.Session.RootPath, path, action);
+
     private async Task HandleConfirmAsync(CallbackContext context, CancellationToken cancellationToken)
     {
         var session = context.Session;
@@ -107,10 +117,9 @@ public sealed class FileSelectionHandler(
         {
             // Шаг назад: из 01_PROJECT — на корень, из раздела — в 01_PROJECT.
             var undo = flow.GoBack();
-            if (!ValidatePathWithinRoot(session.RootPath, flow.CurrentPath, "folder navigation", context))
+            if (await RejectOutsideRootAsync(context, flow.CurrentPath, "folder navigation"))
             {
                 undo();
-                await outputService.AnswerCallbackAsync(context, "⚠ Недопустимый путь.");
                 return;
             }
 
@@ -127,9 +136,9 @@ public sealed class FileSelectionHandler(
         }
 
         var newPath = FileSystemBrowser.ResolveEntryPath(screen, context.ParsedCallback.Argument);
-        if (newPath == null || !ValidatePathWithinRoot(session.RootPath, newPath, "folder navigation", context))
+        // null отклоняет сама проверка (с ответом пользователю); второе условие — для nullable-анализа.
+        if (await RejectOutsideRootAsync(context, newPath, "folder navigation") || newPath is null)
         {
-            await outputService.AnswerCallbackAsync(context, "⚠ Недопустимый путь.");
             return;
         }
 
@@ -150,27 +159,18 @@ public sealed class FileSelectionHandler(
 
     private async Task HandleSelectAllAsync(CallbackContext context, CancellationToken cancellationToken)
     {
-        if (await IsStaleSelectionMessageAsync(context))
+        if (await GetActiveScreenAsync(context, cancellationToken) is not { } screen)
         {
             return;
         }
 
-        var session = context.Session;
-        var flow = session.Selection;
+        var flow = context.Session.Selection;
+        if (await RejectOutsideRootAsync(context, flow.CurrentPath, "select-all"))
+        {
+            return;
+        }
+
         var sectionsLevel = flow.CurrentLevel == SelectionFlow.Level.Sections;
-
-        var screen = await GetOrLoadScreenAsync(context, cancellationToken);
-        if (screen is null)
-        {
-            return;
-        }
-
-        if (!ValidatePathWithinRoot(session.RootPath, flow.CurrentPath, "select-all", context))
-        {
-            await outputService.AnswerCallbackAsync(context, "⚠ Недопустимый путь.");
-            return;
-        }
-
         var undo = sectionsLevel
             ? flow.AddSections(screen.Entries.Select(static entry => entry.Path))
             : flow.AddFiles(screen.Entries.Where(static entry => !entry.IsDirectory).Select(static entry => entry.Path));
@@ -181,16 +181,7 @@ public sealed class FileSelectionHandler(
 
     private async Task HandleFileGroupAsync(CallbackContext context, CancellationToken cancellationToken)
     {
-        if (await IsStaleSelectionMessageAsync(context))
-        {
-            return;
-        }
-
-        var session = context.Session;
-        var flow = session.Selection;
-
-        var screen = await GetOrLoadScreenAsync(context, cancellationToken);
-        if (screen is null)
+        if (await GetActiveScreenAsync(context, cancellationToken) is not { } screen)
         {
             return;
         }
@@ -201,10 +192,11 @@ public sealed class FileSelectionHandler(
             return;
         }
 
+        var flow = context.Session.Selection;
+
         // Файлы группы лежат в открытой папке: проверяется она, как в «Выбрать все», без обращения к SMB за каждым.
-        if (!ValidatePathWithinRoot(session.RootPath, flow.CurrentPath, "group toggle", context))
+        if (await RejectOutsideRootAsync(context, flow.CurrentPath, "group toggle"))
         {
-            await outputService.AnswerCallbackAsync(context, "⚠ Недопустимый путь.");
             return;
         }
 
@@ -214,16 +206,7 @@ public sealed class FileSelectionHandler(
 
     private async Task HandleFileToggleAsync(CallbackContext context, CancellationToken cancellationToken)
     {
-        if (await IsStaleSelectionMessageAsync(context))
-        {
-            return;
-        }
-
-        var session = context.Session;
-        var flow = session.Selection;
-
-        var screen = await GetOrLoadScreenAsync(context, cancellationToken);
-        if (screen is null)
+        if (await GetActiveScreenAsync(context, cancellationToken) is not { } screen)
         {
             return;
         }
@@ -235,14 +218,13 @@ public sealed class FileSelectionHandler(
             return;
         }
 
-        if (!ValidatePathWithinRoot(session.RootPath, filePath, "file toggle", context))
+        if (await RejectOutsideRootAsync(context, filePath, "file toggle"))
         {
-            await outputService.AnswerCallbackAsync(context, "⚠ Недопустимый путь.");
             return;
         }
 
         // Одиночный выбор на уровне проектов и тоггл на уровнях разделов/файлов — внутри перехода.
-        var undo = flow.ToggleFile(filePath);
+        var undo = context.Session.Selection.ToggleFile(filePath);
         await ReRenderSelectionAsync(context, cancellationToken, "", undo, screen);
     }
 

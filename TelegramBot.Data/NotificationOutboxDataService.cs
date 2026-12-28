@@ -3,6 +3,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using TelegramBot.Core.Constants;
+using TelegramBot.Core.Helpers;
 using TelegramBot.Data.Models;
 
 namespace TelegramBot.Data;
@@ -65,9 +66,7 @@ public sealed class NotificationOutboxDataService(
     public async Task MarkFailedAsync(long outboxId, int retryDelaySeconds, bool permanent,
         Exception exception, CancellationToken cancellationToken)
     {
-        var error = exception.Message.Length <= 2000
-            ? exception.Message
-            : exception.Message[..2000];
+        var error = TextTruncator.Truncate(exception.Message, 2000, suffix: "");
 
         await using var conn = await CreateOpenConnectionAsync(cancellationToken);
         _ = await conn.ExecuteAsync(new CommandDefinition(
@@ -123,37 +122,16 @@ public sealed class NotificationOutboxDataService(
     /// </summary>
     public async Task<SenderLockHolder?> TryAcquireSenderLockAsync(CancellationToken cancellationToken = default)
     {
-        NpgsqlConnection? conn = null;
         try
         {
-            conn = await CreateOpenConnectionAsync(cancellationToken);
-            var locked = await conn.QuerySingleAsync<bool>(new CommandDefinition(
-                SqlQueries.Commands.TryAdvisoryLock,
-                new { LockId = AdvisoryLockIds.OutboxSender }, cancellationToken: cancellationToken));
-
-            if (!locked)
-            {
-                await conn.DisposeAsync();
-                return null;
-            }
-
-            return new SenderLockHolder(conn, AdvisoryLockIds.OutboxSender, Logger);
+            var conn = await TryOpenLockedConnectionAsync(AdvisoryLockIds.OutboxSender, cancellationToken);
+            return conn is null ? null : new SenderLockHolder(conn, AdvisoryLockIds.OutboxSender, Logger);
         }
         catch (Exception ex)
         {
-            if (conn is not null)
-            {
-                await SafeDisposeConnectionAsync(conn);
-            }
             Logger.LogWarning(ex, "Failed to acquire sender advisory lock");
             return null;
         }
-    }
-
-    private static async Task SafeDisposeConnectionAsync(NpgsqlConnection conn)
-    {
-        try { await conn.DisposeAsync(); }
-        catch { /* best-effort cleanup */ }
     }
 }
 
