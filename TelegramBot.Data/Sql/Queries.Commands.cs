@@ -54,6 +54,33 @@ internal static partial class SqlQueries
             ON CONFLICT (CommandText, FilePath) WHERE Status IN ('pending', 'processing') DO NOTHING
             RETURNING CommandText, FilePath";
 
+        // Выгрузка уже была в этом задании — та же строка возвращается в очередь (idx_commands_unique).
+        internal const string RequeueNwc = @"
+            INSERT INTO Commands (SessionId, CommandText, FilePath, RootPath, ExecutionOrder, Priority, Partition)
+            SELECT clash.SessionId, 'NWC', data.FilePath, clash.RootPath, clash.ExecutionOrder, @Priority,
+                   'file:' || md5(lower(data.FilePath))
+            FROM Commands clash
+            CROSS JOIN unnest(@FilePaths::text[]) AS data(FilePath)
+            WHERE clash.CommandId = @CommandId
+              AND NOT EXISTS (
+                SELECT 1
+                FROM Commands active
+                WHERE active.CommandText = 'NWC'
+                  AND active.FilePath = data.FilePath
+                  AND active.Status IN ('pending', 'processing')
+            )
+            ON CONFLICT (SessionId, CommandText, FilePath) DO UPDATE
+            SET Status = 'pending',
+                RetryCount = 0,
+                NextRetryAt = NULL,
+                ErrorMessage = NULL,
+                StartedAt = NULL,
+                CompletedAt = NULL,
+                Lease = NULL,
+                ProcessId = NULL,
+                ExportFolder = NULL,
+                IsUpToDate = FALSE;";
+
         internal const string GetBySession = @"
             SELECT c.CommandText AS Command, c.FilePath AS FileName, c.Status, c.CommandId, c.ErrorMessage, c.RootPath, c.IsUpToDate
             FROM Commands c
@@ -234,7 +261,7 @@ internal static partial class SqlQueries
                       selected.FilePath, selected.RootPath, selected.ExecutionOrder, selected.UserId,
                       selected.Username, selected.CorrelationId,
                       selected.Partition,
-                      selected.Priority, selected.RetryCount, c.Lease, c.ModelPaths,
+                      selected.Priority, selected.RetryCount, c.Lease, c.ModelPaths, c.CreatedAt,
                       EXISTS (
                           SELECT 1
                           FROM Commands nwc

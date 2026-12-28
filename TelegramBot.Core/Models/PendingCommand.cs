@@ -16,6 +16,9 @@ public sealed class PendingCommand
     /// <summary>В этом же задании выгрузка NWC завершилась ошибкой.</summary>
     public bool HasFailedNwc { get; set; }
 
+    /// <summary>Когда команду поставили в очередь (UTC).</summary>
+    public DateTime CreatedAt { get; set; }
+
     public long UserId { get; set; }
     public int RetryCount { get; set; }
 

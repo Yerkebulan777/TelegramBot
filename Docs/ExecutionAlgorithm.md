@@ -29,7 +29,7 @@ Telegram → Session + Commands (1 tx) → Worker: claim → TaskFile/ResultFile
 
 Priority (меньше — раньше): PDF/DWG 1 → NWC 2 → IFC/RESAVE/CLASH 3 → DATA/VRPACK 4 → прочее 5. `Partition` — ADR-006.
 
-**CLASH** (ADR-017): `Partition = "command:CLASH"` на всю очередь. В то же задание ставится `NWC` для файлов без свежего экспорта; claim не выдаёт `CLASH`, пока у RVT этого проекта есть `NWC` в `pending`/`processing`. Если `NWC` этого задания `Failed`, `CLASH` получает `Failed` без запуска Navisworks. Повтор из `/status` снова ставит `NWC` и `CLASH` с тем же `ModelPaths`.
+**CLASH** (ADR-017): `Partition = "command:CLASH"` на всю очередь. В то же задание ставится `NWC` для файлов без свежего экспорта; claim не выдаёт `CLASH`, пока у RVT этого проекта есть `NWC` в `pending`/`processing`. Если `NWC` этого задания `Failed`, `CLASH` получает `Failed` без запуска Navisworks. Перед запуском Worker заново проверяет `NWC` всех моделей: годится свежий или записанный после постановки `CLASH`, даже если RVT сохранили позже. Остальные снова ставятся в то же задание, а `CLASH` уходит в retry (§5); при `RetryCount` ≥ 2 — `Failed` со списком моделей. Повтор из `/status` снова ставит `NWC` и `CLASH` с тем же `ModelPaths`.
 
 **Корень и администратор:** `RuntimeSettings.root_path` и `root_path_admin_user_id`. Пока администратора нет и `AllowedUserIds` пуст, `TryAdmitAsync` → `RootPathDataService.TryClaimAdministrationAsync` отдаёт место первому написавшему в личку (`INSERT … ON CONFLICT DO NOTHING` + чтение записанного; ADR-016). Не назначают: callback, сообщение старше 5 минут, пустой профиль, ошибка БД. `TelegramBot:AdminUserId` Server переносит в БД при каждом старте. Без администратора или при ошибке его чтения смена корня запрещена всем; отправивший путь админом не становится. Букву диска/UNC разбирает `UncPathResolver`, UNC в Telegram не показывается. Снимок корня — `Commands.RootPath`. `RootPathSetup` кладёт заявку на 30 мин, активный путь меняет только подтверждение admin в `/help`.
 
@@ -50,7 +50,7 @@ Lease = `ProcessTimeoutMinutes + 5` (185 мин). PID пишется тольк�
 ## 3. Подготовка и запуск
 
 1. Сохранённый ResultFile или status JSON прошлой попытки применяется без нового запуска.
-2. `CommandPreparer`: конфиг, `FilePath` внутри снимка RootPath, для `CLASH` — список моделей и отсутствие `Failed` NWC, актуальность экспорта, путь к Revit/AutoCAD.
+2. `CommandPreparer`: конфиг, `FilePath` внутри снимка RootPath, для `CLASH` — список моделей и отсутствие `Failed` NWC, актуальность экспорта, путь к Revit/AutoCAD; для `CLASH` последней — проверка всех NWC (§1).
 3. `ExportOutputFreshness` (из `RevitBIMFusion`): выходные файлы непустые, новее `.rvt` и моложе 30 дней (`DATA` — `.md` и `.txt`; `DWG` — все `*.dwg` по манифесту `.rbf-dwg-export-complete`). Актуально → `Done`, `ExportFolder`, `IsUpToDate = TRUE`, без TaskFile и Revit. `RESAVE`, `MERGEDWG`, `CLASH` выполняются всегда.
 4. `CommandHandoff`: Revit получает проверенный по XSD TaskFile через `REVITBIMFUSION_TASK_FILE` и стартует с `/language RUS`; `CLASH` — `CLASHMANAGER_TASK_FILE`; `MERGEDWG` — `.scr` и status JSON.
 5. Старт Revit и AutoCAD — через `ProcessLaunchGate` (≥ 15 с между `Process.Start()` одного продукта, состояние в `ProcessLaunchState`); во время ожидания команда уже `processing`. Таймаут `ProcessTimeoutMinutes` идёт от фактического старта.

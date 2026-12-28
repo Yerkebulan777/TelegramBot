@@ -6,6 +6,7 @@ using TelegramBot.Core.Constants;
 using TelegramBot.Core.Helpers;
 using TelegramBot.Core.Models;
 using TelegramBot.BimLib.Services;
+using TelegramBot.Data;
 namespace TelegramBot.Worker.Services;
 
 /// <summary>
@@ -18,10 +19,13 @@ public sealed class CommandPreparer(
     CommandTaskFileStore taskFileStore,
     RevitVersionDetector versionDetector,
     MergeDwgCommandPreparer mergeDwgPreparer,
+    CommandDataService commandDataService,
     ILogger<CommandPreparer> logger)
 {
     private readonly WorkerOptions _workerOptions = workerOptions.Value;
     private readonly FileSystemOptions _fileSystemOptions = fileSystemOptions.Value;
+    // Двух кругов выгрузки NWC хватает на разовую пропажу; дальше повторы только зря запускают Revit.
+    private const int NwcRequeueRetryLimit = 2;
     private const string RevitRussianLanguageArguments = "/language RUS";
     private const string RevitVersionDetectionError =
         "Не удалось определить версию Revit для файла. Проверьте целостность файла или обратитесь к администратору.";
@@ -32,14 +36,15 @@ public sealed class CommandPreparer(
     /// Проверяет команду: тип, файл, BIM-исполняемый файл.
     /// Если подготовка не удалась — возвращает причину. Запись терминального статуса остаётся
     /// обязанностью CommandOutcome, чтобы она была атомарна с session-completed уведомлением.
+    /// Для CLASH может поставить выгрузки NWC и бросить <see cref="IOException"/>, чтобы команда повторилась.
     /// </summary>
-    public Task<CommandPreparationResult> PrepareAsync(PendingCommand cmd, bool usesMergeDwg, CancellationToken ct)
+    public async Task<CommandPreparationResult> PrepareAsync(PendingCommand cmd, bool usesMergeDwg, CancellationToken ct)
     {
         if (!_workerOptions.Commands.TryGetValue(cmd.CommandText, out var commandCfg))
         {
             logger.LogWarning("Cmd fail: id={Id}, corr={CorrelationId}, cmd={Cmd}, reason=unknown",
                 cmd.CommandId, cmd.CorrelationId, cmd.CommandText);
-            return Task.FromResult(CommandPreparationResult.Failed($"Unknown command type: {cmd.CommandText}"));
+            return CommandPreparationResult.Failed($"Unknown command type: {cmd.CommandText}");
         }
 
         if (!ValidateFilePath(cmd, commandCfg))
@@ -47,7 +52,7 @@ public sealed class CommandPreparer(
             ThrowIfRootUnreachable(cmd);
             logger.LogWarning("Cmd fail: id={Id}, corr={CorrelationId}, cmd={Cmd}, reason=invalid_file",
                 cmd.CommandId, cmd.CorrelationId, cmd.CommandText);
-            return Task.FromResult(CommandPreparationResult.Failed($"File validation failed for path: {cmd.FilePath}"));
+            return CommandPreparationResult.Failed($"File validation failed for path: {cmd.FilePath}");
         }
 
         if (cmd.CommandText == CommandCodes.Clash)
@@ -55,13 +60,13 @@ public sealed class CommandPreparer(
             // Без списка моделей плагин проверил бы весь проект.
             if (string.IsNullOrWhiteSpace(cmd.ModelPaths))
             {
-                return Task.FromResult(CommandPreparationResult.Failed("Не выбрано ни одной модели."));
+                return CommandPreparationResult.Failed("Не выбрано ни одной модели.");
             }
 
             if (cmd.HasFailedNwc)
             {
-                return Task.FromResult(CommandPreparationResult.Failed(
-                    "Выгрузка NWC не выполнена, проверка коллизий не запускалась."));
+                return CommandPreparationResult.Failed(
+                    "Выгрузка NWC не выполнена, проверка коллизий не запускалась.");
             }
         }
 
@@ -73,7 +78,7 @@ public sealed class CommandPreparer(
                 ThrowIfRootUnreachable(cmd);
             }
 
-            return Task.FromResult(mergeResult);
+            return mergeResult;
         }
 
         if (ExportPathResolver.TryGetExportFolderName(cmd.CommandText, out _)
@@ -83,7 +88,7 @@ public sealed class CommandPreparer(
             logger.LogInformation(
                 "Output already up-to-date, skipping Revit launch: id={Id}, corr={CorrelationId}, cmd={Cmd}, path={Path}",
                 cmd.CommandId, cmd.CorrelationId, cmd.CommandText, outputPath);
-            return Task.FromResult(CommandPreparationResult.UpToDate(exportFolder));
+            return CommandPreparationResult.UpToDate(exportFolder);
         }
 
         var (resolvedPath, resolutionError) = CommandTraits.RequiresRevit(cmd.CommandText)
@@ -100,12 +105,47 @@ public sealed class CommandPreparer(
             ThrowIfRootUnreachable(cmd);
             logger.LogWarning("Cmd fail: id={Id}, corr={CorrelationId}, cmd={Cmd}, reason=exe_not_found, err={Error}",
                 cmd.CommandId, cmd.CorrelationId, cmd.CommandText, resolutionError);
-            return Task.FromResult(CommandPreparationResult.Failed(
-                resolutionError ?? "Executable path could not be resolved."));
+            return CommandPreparationResult.Failed(
+                resolutionError ?? "Executable path could not be resolved.");
         }
 
-        return Task.FromResult(CommandPreparationResult.Ready(
-            commandCfg.WithResolved(resolvedPath, commandCfg.ArgumentsTemplate)));
+        // Последней: выгрузки ставятся, только когда Navisworks уже готов к запуску.
+        if (cmd.CommandText == CommandCodes.Clash && await RecheckNwcAsync(cmd) is { } refusal)
+        {
+            return refusal;
+        }
+
+        return CommandPreparationResult.Ready(
+            commandCfg.WithResolved(resolvedPath, commandCfg.ArgumentsTemplate));
+    }
+
+    // Повторная проверка NWC перед Navisworks, правила — Docs/ExecutionAlgorithm.md §1. null — все NWC годятся.
+    private async Task<CommandPreparationResult?> RecheckNwcAsync(PendingCommand cmd)
+    {
+        var rootPath = GetRootPath(cmd);
+        var stale = cmd.ModelPaths!.Split('\n')
+            .Where(path => !ExportOutputFreshness.TryGetFreshOutput(CommandCodes.Nwc, path, rootPath, out _, out _)
+                && !ExportOutputFreshness.TryGetFreshOutput(CommandCodes.Nwc, path, cmd.CreatedAt, rootPath, out _, out _))
+            .ToArray();
+        if (stale.Length == 0)
+        {
+            return null;
+        }
+
+        // После проверки: при обрыве сети «устаревшими» окажутся все.
+        ThrowIfRootUnreachable(cmd);
+
+        var names = string.Join(", ", stale.Select(Path.GetFileNameWithoutExtension));
+
+        // shortcut: RetryCount общий со сбоями Navisworks, отдельный счётчик — если они начнут мешать друг другу.
+        if (cmd.RetryCount >= NwcRequeueRetryLimit)
+        {
+            return CommandPreparationResult.Failed($"Нет актуальных NWC, лимит повторов исчерпан: {names}.");
+        }
+
+        await commandDataService.RequeueNwcAsync(cmd, stale);
+        // IOException — retry: claim не выдаст CLASH, пока эти выгрузки не закончатся.
+        throw new IOException($"NWC отсутствуют или устарели, поставлены на выгрузку: {names}.");
     }
 
     // При обрыве сети File.Exists и чтение версии молча дают «нет файла»: это retry, а не permanent fail.

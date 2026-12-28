@@ -41,13 +41,13 @@ public static class ExportOutputFreshness
     }
 
     /// <summary>
-    /// Вариант <see cref="TryGetFreshOutput"/> с уже известным <paramref name="sourceWriteUtc"/>,
-    /// чтобы не повторять <c>stat</c> исходного <c>.rvt</c> при проверке нескольких команд.
+    /// Вариант <see cref="TryGetFreshOutput"/> с заданной границей: выход должен быть новее <paramref name="newerThanUtc"/>.
+    /// Обычно это время записи <c>.rvt</c> (без повторного <c>stat</c> на каждую команду), у <c>CLASH</c> — время постановки.
     /// </summary>
     public static bool TryGetFreshOutput(
         string commandText,
         string revitFilePath,
-        DateTime sourceWriteUtc,
+        DateTime newerThanUtc,
         string? rootPath,
         out string outputPath,
         out string exportFolder)
@@ -71,7 +71,7 @@ public static class ExportOutputFreshness
         if (string.Equals(commandText, CommandCodes.Dwg, StringComparison.OrdinalIgnoreCase))
         {
             var markerPath = Path.Combine(exportDirectory, DwgCompleteMarkerFileName);
-            if (!IsFreshWithManifest(sourceWriteUtc, markerPath, exportDirectory, DwgSearchPattern, MaxAge))
+            if (!IsFreshWithManifest(newerThanUtc, markerPath, exportDirectory, DwgSearchPattern, MaxAge))
             {
                 return false;
             }
@@ -89,7 +89,7 @@ public static class ExportOutputFreshness
         foreach (var extension in extensions)
         {
             var filePath = Path.Combine(exportDirectory, $"{revitFileName}{extension}");
-            if (!IsFreshOutput(sourceWriteUtc, filePath, MaxAge))
+            if (!IsFreshOutput(newerThanUtc, filePath, MaxAge))
             {
                 return false;
             }

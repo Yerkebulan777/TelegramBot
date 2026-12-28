@@ -57,6 +57,18 @@ public sealed class CommandDataService(
         return result is List<PendingCommand> commands ? commands.AsReadOnly() : result.ToList();
     }
 
+    /// <summary>Ставит выгрузку NWC в задание <paramref name="clash"/>; уже активные выгрузки не дублирует.</summary>
+    public async Task RequeueNwcAsync(PendingCommand clash, string[] modelPaths)
+    {
+        await using var conn = await CreateOpenConnectionAsync();
+        await conn.ExecuteAsync(SqlQueries.Commands.RequeueNwc, new
+        {
+            clash.CommandId,
+            Priority = CommandTraits.GetPriority(CommandCodes.Nwc),
+            FilePaths = modelPaths
+        });
+    }
+
     /// <summary>processing-команды с записанным ProcessId — Worker при старте проверяет, жив ли процесс.</summary>
     public async Task<IReadOnlyList<(int CommandId, long Lease, int ProcessId)>> GetProcessingLeasesAsync()
     {
