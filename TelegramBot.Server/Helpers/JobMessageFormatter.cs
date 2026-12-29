@@ -250,12 +250,24 @@ public static class JobMessageFormatter
             {
                 if (builder.Length == 0)
                 {
-                    var len = Math.Min(line.Length, budget);
-                    while (len > 0 && MarkdownHelper.Escape(line[..len]).Length > budget)
+                    // Длина экранированного префикса не убывает с ростом префикса, поэтому граница ищется
+                    // двоичным поиском, а не шагом назад по символу с полным Escape на каждый шаг.
+                    var low = 0;
+                    var high = Math.Min(line.Length, budget);
+                    while (low < high)
                     {
-                        len--;
+                        var middle = low + (high - low + 1) / 2;
+                        if (MarkdownHelper.Escape(line[..middle]).Length <= budget)
+                        {
+                            low = middle;
+                        }
+                        else
+                        {
+                            high = middle - 1;
+                        }
                     }
-                    _ = builder.Append(line[..len]);
+
+                    _ = builder.Append(line[..low]);
                 }
                 break;
             }

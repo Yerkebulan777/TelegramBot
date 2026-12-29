@@ -34,14 +34,17 @@ Telegram → Channel (200) → до 10 обработчиков, один пол
 - Access check (`TryAdmitAsync`) действует на все сообщения и callback. Администратор проходит всегда; пока он не назначен и `AllowedUserIds` пуст, им становится первый написавший в личку (ADR-016). `TelegramBot:AdminUserId` главнее записанного. Ошибка чтения admin → отказ (fail-closed).
 - Активный корень меняет только admin в Telegram; `RootPathSetup` лишь кладёт заявку на 30 мин.
 - «Очистка проекта» удаляет навсегда и идёт в Server без очереди: только admin, предпросмотр, белый список папок (ADR-015, [правила](Docs/ExecutionAlgorithm.md#9-очистка-проекта)).
-- Polling, outbox, cleanup и очередь Worker ждут `SchemaReadyGate`.
+- `/power` и `/schedule` — только admin (`PowerHandler`, `ScheduleHandler`); расписания срабатывают в Server (`ScheduleExecutionService`) только при подтверждённом бездействии за компьютером (`ScheduleIdleGate` по `WorkerIdleState`), действие уходит Worker через `PowerActions` (ADR-018, [правила](Docs/ExecutionAlgorithm.md#10-питание-компьютера-и-расписание)).
+- Polling, outbox, cleanup, планировщик и heartbeat бездействия ждут `SchemaReadyGate`.
 - `/ask`: `SlashCommandService` (`AskFlow`), лимит — `AskDataService`, ответы — `LlmClient`.
 
 ## Worker
 
-Poll 1 с → lease cleanup → claim → prepare → start → result → `Done` / retry / `Failed` ([детали](Docs/ExecutionAlgorithm.md#2-claim)).
+Poll 1 с → lease cleanup → действие над питанием → claim → prepare → start → result → `Done` / retry / `Failed` ([детали](Docs/ExecutionAlgorithm.md#2-claim)).
 
 - Один Worker на БД; одна команда на Partition (ADR-006), всего до `MaxConcurrentCommands`.
+- `PowerActions`: перезагрузка и выключение машины через `shutdown.exe` без повышения прав (ADR-018); на время countdown claim остановлен.
+- `UserIdleHeartbeatService`: публикует бездействие в `WorkerIdleState` (`GetLastInputInfo` своей сессии, своим циклом) — по нему Server решает, срабатывать ли расписанию (ADR-018).
 - `ProcessLaunchGate`: ≥ 15 с между `Process.Start()` Revit и отдельно AutoCAD (`CommandTraits.GetLaunchGate`).
 - `RequiresRevit`: PDF, DWG, NWC, DATA, IFC, VRPACK, RESAVE. TaskFile передаётся через `REVITBIMFUSION_TASK_FILE`, без контрактных CLI (ADR-001). Worker и Revit — без повышенных прав (ADR-014).
 - `MERGEDWG` (AutoCAD + AutoBIMFusion) идёт мимо BIM-контракта: `.scr` + status JSON (ADR-011).
@@ -51,7 +54,7 @@ Poll 1 с → lease cleanup → claim → prepare → start → result → `Done
 ## БД
 
 - PostgreSQL 18; только параметризованные запросы Dapper/Npgsql.
-- Удаление мягкое (`Status='Deleted'`); физический `DELETE` — только `TrackedMessages` и purge старых `Deleted` (ADR-004).
+- Удаление мягкое (`Status='Deleted'`); физический `DELETE` — только `TrackedMessages`, purge старых `Deleted` (ADR-004) и строки `Schedules` (ADR-018).
 - `/status` и удаление — только по `UserId` владельца; `processing` не удаляется.
 - Статусы, регистр важен: `pending`, `processing`, `Done`, `Failed`, `Deleted`.
 - Claim — `FOR UPDATE SKIP LOCKED` + partition advisory lock. Session + Commands — одна транзакция под user-level lock с пересчётом дневного лимита. Ключи advisory locks — `AdvisoryLockIds`.

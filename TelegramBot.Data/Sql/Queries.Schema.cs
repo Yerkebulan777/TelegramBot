@@ -132,6 +132,52 @@ internal static partial class SqlQueries
                 SentAt TIMESTAMPTZ
             );";
 
+        // ActionKind — точка расширения: сейчас только Reboot/Shutdown (PowerActionKinds), дальше — команды BIM.
+        internal const string CreateSchedulesTable = @"
+            CREATE TABLE IF NOT EXISTS Schedules (
+                ScheduleId BIGSERIAL PRIMARY KEY,
+                Kind TEXT NOT NULL,
+                ActionKind TEXT NOT NULL,
+                DaysOfWeek SMALLINT NOT NULL DEFAULT 0,
+                LocalDueTime TIME,
+                NextDueAt TIMESTAMPTZ NOT NULL,
+                LastFiredAt TIMESTAMPTZ,
+                PostponeCount SMALLINT NOT NULL DEFAULT 0,
+                CreatedByUserId BIGINT NOT NULL,
+                CreatedAt TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );";
+
+        // Ожидание бездействия до часа заменено переносами: счётчик вместо отметки ожидания (ADR-018).
+        internal const string EnsureSchedulesColumns = @"
+            ALTER TABLE Schedules
+                ADD COLUMN IF NOT EXISTS PostponeCount SMALLINT NOT NULL DEFAULT 0;
+            ALTER TABLE Schedules
+                DROP COLUMN IF EXISTS IdleWaitSinceUtc;";
+
+        // Действие над питанием вне очереди Commands: у него нет сессии, приоритета и retry (ADR-018).
+        internal const string CreatePowerActionsTable = @"
+            CREATE TABLE IF NOT EXISTS PowerActions (
+                ActionId BIGSERIAL PRIMARY KEY,
+                Kind TEXT NOT NULL,
+                Status TEXT NOT NULL DEFAULT 'pending',
+                ScheduleId BIGINT,
+                UserId BIGINT NOT NULL,
+                Message TEXT,
+                CreatedAt TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                StartedAt TIMESTAMPTZ,
+                FinishedAt TIMESTAMPTZ,
+                ReportedAt TIMESTAMPTZ
+            );";
+
+        // Бездействие за компьютером: публикует Worker, читает Server перед срабатыванием расписания (ADR-018).
+        // Один Worker на БД (ADR-006) — строка одна.
+        internal const string CreateWorkerIdleStateTable = @"
+            CREATE TABLE IF NOT EXISTS WorkerIdleState (
+                WorkerId SMALLINT PRIMARY KEY,
+                LastInputAtUtc TIMESTAMPTZ,
+                UpdatedAt TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );";
+
         internal const string MakeTrackedMessagesSessionNullable = @"
             ALTER TABLE TrackedMessages
             ALTER COLUMN SessionId DROP NOT NULL;";
@@ -202,7 +248,12 @@ internal static partial class SqlQueries
             CREATE INDEX IF NOT EXISTS idx_sessions_active_created ON Sessions(CreatedAt)
                 WHERE Status != 'Deleted';
             CREATE INDEX IF NOT EXISTS idx_commands_active_created ON Commands(CreatedAt DESC, CommandId DESC)
-                WHERE Status != 'Deleted';";
+                WHERE Status != 'Deleted';
+            CREATE INDEX IF NOT EXISTS idx_schedules_due ON Schedules(NextDueAt);
+            CREATE INDEX IF NOT EXISTS idx_power_actions_active ON PowerActions(Status, ActionId)
+                WHERE Status IN ('pending', 'processing');
+            CREATE INDEX IF NOT EXISTS idx_power_actions_unreported ON PowerActions(ActionId)
+                WHERE Status IN ('Done', 'Failed') AND ReportedAt IS NULL;";
 
         // Индексы, удалённые из CreateIndexes после аудита: ни один запрос их не использует.
         internal const string DropDeadIndexes = @"
@@ -235,6 +286,34 @@ internal static partial class SqlQueries
                 ALTER TABLE NotificationOutbox
                     ADD CONSTRAINT chk_notification_outbox_status
                     CHECK (Status IN ('pending', 'processing', 'sent', 'failed'));
+            EXCEPTION WHEN duplicate_object THEN NULL; END $$;";
+
+        internal const string AddSchedulesKindCheck = @"
+            DO $$ BEGIN
+                ALTER TABLE Schedules
+                    ADD CONSTRAINT chk_schedules_kind
+                    CHECK (Kind IN ('Weekly', 'Once'));
+            EXCEPTION WHEN duplicate_object THEN NULL; END $$;";
+
+        internal const string AddSchedulesActionKindCheck = @"
+            DO $$ BEGIN
+                ALTER TABLE Schedules
+                    ADD CONSTRAINT chk_schedules_action_kind
+                    CHECK (ActionKind IN ('Reboot', 'Shutdown'));
+            EXCEPTION WHEN duplicate_object THEN NULL; END $$;";
+
+        internal const string AddPowerActionsKindCheck = @"
+            DO $$ BEGIN
+                ALTER TABLE PowerActions
+                    ADD CONSTRAINT chk_power_actions_kind
+                    CHECK (Kind IN ('Reboot', 'Shutdown', 'Abort'));
+            EXCEPTION WHEN duplicate_object THEN NULL; END $$;";
+
+        internal const string AddPowerActionsStatusCheck = @"
+            DO $$ BEGIN
+                ALTER TABLE PowerActions
+                    ADD CONSTRAINT chk_power_actions_status
+                    CHECK (Status IN ('pending', 'processing', 'Done', 'Failed'));
             EXCEPTION WHEN duplicate_object THEN NULL; END $$;";
     }
 }

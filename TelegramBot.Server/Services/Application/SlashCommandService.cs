@@ -11,7 +11,7 @@ using TelegramBot.Data;
 using TelegramBot.Server.Helpers;
 using TelegramBot.Server.Models;
 using TelegramBot.Server.Services.Ai;
-using TelegramBot.Server.Services.Infrastructure.FileSystem;
+using TelegramBot.Server.Services.Application.Handlers;
 using TelegramBot.Server.Services.Infrastructure.Telegram;
 
 namespace TelegramBot.Server.Services.Application;
@@ -29,6 +29,8 @@ public sealed class SlashCommandService(
     LlmClient llmClient,
     RootPathProvider rootPathProvider,
     UncRootPathValidator uncRootPathValidator,
+    PowerHandler powerHandler,
+    ScheduleHandler scheduleHandler,
     ILogger<SlashCommandService> logger)
 {
     private const int MaxAskModels = 10;
@@ -57,6 +59,19 @@ public sealed class SlashCommandService(
             logger.LogDebug("Root path submitted: user={UserId}", userId);
             await TrySetRootPathAsync(message, session, cancellationToken);
             return;
+        }
+
+        if (session.ScheduleDraft is { IsAwaitingInput: true } && !command.StartsWith('/'))
+        {
+            logger.LogDebug("Schedule input submitted: user={UserId}", userId);
+            await scheduleHandler.HandleInputAsync(rawText, userId, session, cancellationToken);
+            return;
+        }
+
+        // Любая команда отменяет черновик расписания: следующий текст больше не считается его вводом.
+        if (command.StartsWith('/'))
+        {
+            session.ScheduleDraft = null;
         }
 
         if (session.Ask.IsAwaiting && !command.StartsWith('/'))
@@ -118,6 +133,18 @@ public sealed class SlashCommandService(
                 logger.LogDebug("/help: user={Username} ({UserId})", username, userId);
                 session.Reset(await rootPathProvider.GetRootPathAsync(cancellationToken));
                 await SendHelpMessageAsync(userId, session, cancellationToken);
+                break;
+
+            case "/power":
+                logger.LogDebug("/power: user={Username} ({UserId})", username, userId);
+                session.Reset(await rootPathProvider.GetRootPathAsync(cancellationToken));
+                await powerHandler.ShowMenuAsync(userId, session, cancellationToken);
+                break;
+
+            case "/schedule":
+                logger.LogDebug("/schedule: user={Username} ({UserId})", username, userId);
+                session.Reset(await rootPathProvider.GetRootPathAsync(cancellationToken));
+                await scheduleHandler.ShowListAsync(userId, session, cancellationToken);
                 break;
 
             default:
@@ -434,7 +461,7 @@ public sealed class SlashCommandService(
             .ToString();
 
         var response = canConfigure
-            ? outputService.SendMessageWithKeyboardAsync(userId, helpText, keyboardBuilder.GetRootPathKeyboard(activePendingChange?.Id), cancellationToken)
+            ? outputService.SendMessageWithKeyboardAsync(userId, helpText, keyboardBuilder.GetAdminKeyboard(activePendingChange?.Id), cancellationToken)
             : outputService.SendMessageAsync(userId, helpText, cancellationToken);
 
         _ = await messageTrackingService.TrackAsync(response, session);

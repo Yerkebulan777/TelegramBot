@@ -39,4 +39,7 @@ public static class AdvisoryLockIds
 
     /// <summary>1-arg: единственный Worker на БД (recovery мёртвых PID машинно-локален).</summary>
     public const int WorkerProcess = 1_234_575;
+
+    /// <summary>1-arg: single-writer срабатывание расписаний и отчёты PowerActions между репликами Server.</summary>
+    public const int Scheduler = 1_234_576;
 }

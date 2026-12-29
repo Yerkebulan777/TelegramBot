@@ -12,8 +12,7 @@ public sealed class CommandToggleHandler(
 {
     private const string StaleScreenMessage = "Экран уже изменился. Используйте текущие кнопки.";
 
-    public override HashSet<string> SupportedPrefixes =>
-        CommandCatalog.All.Select(c => c.Prefix).ToHashSet();
+    public override HashSet<string> SupportedPrefixes { get; } = [.. CommandCatalog.All.Select(c => c.Prefix)];
 
     public override async Task HandleAsync(CallbackContext context, CancellationToken cancellationToken = default)
     {

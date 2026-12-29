@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Configuration;
 using Npgsql;
 using TelegramBot.Core.Constants;
 using TelegramBot.Core.Models;

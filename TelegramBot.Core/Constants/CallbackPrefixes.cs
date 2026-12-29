@@ -108,4 +108,31 @@ public static class CallbackPrefixes
 
     /// <summary>Отмена заявки, подготовленной локальной утилитой.</summary>
     public const string CancelPendingRootPath = "CANCELROOTPATH:";
+
+    /// <summary>Питание компьютера: без аргумента — меню, с видом действия — подтверждение.</summary>
+    public const string Power = "POWER:";
+
+    /// <summary>Выполнение подтверждённого действия. Аргумент — вид действия (<see cref="PowerActionKinds"/>).</summary>
+    public const string PowerConfirm = "POWERGO:";
+
+    /// <summary>Отмена перезагрузки или выключения, пока идёт countdown.</summary>
+    public const string PowerAbort = "POWERABORT:";
+
+    /// <summary>Расписание: без аргумента — список.</summary>
+    public const string Schedule = "SCHEDULE:";
+
+    /// <summary>Новое расписание: выбор действия.</summary>
+    public const string ScheduleAdd = "SCHEDADD:";
+
+    /// <summary>Аргумент «действие» — выбор вида расписания; «действие:вид» — начать ввод параметров.</summary>
+    public const string ScheduleKind = "SCHEDKIND:";
+
+    /// <summary>Удаление расписания. Аргумент — идентификатор.</summary>
+    public const string ScheduleDelete = "SCHEDDEL:";
+
+    /// <summary>Создание расписания из черновика сессии после предпросмотра.</summary>
+    public const string ScheduleCreate = "SCHEDCREATE:";
+
+    /// <summary>Порог бездействия для расписаний: следующий из вариантов.</summary>
+    public const string ScheduleIdle = "SCHEDIDLE:";
 }

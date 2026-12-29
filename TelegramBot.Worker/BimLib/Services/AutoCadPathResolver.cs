@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Xml.Linq;
-using Microsoft.Extensions.Logging;
 using Microsoft.Win32;
 using TelegramBot.BimLib.Models;
 

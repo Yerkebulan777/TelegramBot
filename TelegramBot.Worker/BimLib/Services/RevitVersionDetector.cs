@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Logging;
 using OpenMcdf;
 using System.Collections.Concurrent;
 using System.Runtime.Versioning;

@@ -3,7 +3,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using Npgsql;
 using TelegramBot.Core.Config;
 
 namespace TelegramBot.Data;
@@ -88,6 +87,10 @@ public sealed class DatabaseInitializerService(
             _ = await conn.ExecuteAsync(SqlQueries.Schema.EnsureNotificationOutboxColumns, transaction: tx);
             _ = await conn.ExecuteAsync(SqlQueries.Schema.CreateRuntimeSettingsTable, transaction: tx);
             _ = await conn.ExecuteAsync(SqlQueries.Schema.CreateProcessLaunchStateTable, transaction: tx);
+            _ = await conn.ExecuteAsync(SqlQueries.Schema.CreateSchedulesTable, transaction: tx);
+            _ = await conn.ExecuteAsync(SqlQueries.Schema.EnsureSchedulesColumns, transaction: tx);
+            _ = await conn.ExecuteAsync(SqlQueries.Schema.CreatePowerActionsTable, transaction: tx);
+            _ = await conn.ExecuteAsync(SqlQueries.Schema.CreateWorkerIdleStateTable, transaction: tx);
             _ = await conn.ExecuteAsync(SqlQueries.Ask.CreateAskQuestionsTable, transaction: tx);
             _ = await conn.ExecuteAsync(new CommandDefinition(SqlQueries.Schema.CreateIndexes, transaction: tx, commandTimeout: 0));
             _ = await conn.ExecuteAsync(new CommandDefinition(SqlQueries.Schema.DropDeadIndexes, transaction: tx, commandTimeout: 0));
@@ -98,6 +101,10 @@ public sealed class DatabaseInitializerService(
             _ = await conn.ExecuteAsync(SqlQueries.Schema.AddCommandsStatusCheck, transaction: tx);
             _ = await conn.ExecuteAsync(SqlQueries.Schema.AddSessionsStatusCheck, transaction: tx);
             _ = await conn.ExecuteAsync(SqlQueries.Schema.AddNotificationOutboxStatusCheck, transaction: tx);
+            _ = await conn.ExecuteAsync(SqlQueries.Schema.AddSchedulesKindCheck, transaction: tx);
+            _ = await conn.ExecuteAsync(SqlQueries.Schema.AddSchedulesActionKindCheck, transaction: tx);
+            _ = await conn.ExecuteAsync(SqlQueries.Schema.AddPowerActionsKindCheck, transaction: tx);
+            _ = await conn.ExecuteAsync(SqlQueries.Schema.AddPowerActionsStatusCheck, transaction: tx);
 
             if (hasLegacyRootPath)
             {

@@ -2,7 +2,6 @@ using Dapper;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Npgsql;
-using TelegramBot.Core.Constants;
 using TelegramBot.Core.Models;
 using TelegramBot.Data.Models;
 
@@ -142,16 +141,18 @@ public sealed class SessionDataService(
     /// Возвращает отфильтрованный список сессий владельца.
     /// В той же транзакции оставляет последние <see cref="StatusCommandHistoryLimit"/> команд.
     /// </summary>
-    public async Task<List<SessionsList>> GetSessionsListFilteredAsync(long userId, string filter)
+    public async Task<List<SessionsList>> GetSessionsListFilteredAsync(
+        long userId, string filter, CancellationToken cancellationToken = default)
     {
-        await using var conn = await CreateOpenConnectionAsync();
-        await using var tx = await conn.BeginTransactionAsync();
+        await using var conn = await CreateOpenConnectionAsync(cancellationToken);
+        await using var tx = await conn.BeginTransactionAsync(cancellationToken);
         var trimmed = await TrimStatusHistoryAsync(conn, tx, userId);
-        var result = (await conn.QueryAsync<SessionsList>(
+        var result = (await conn.QueryAsync<SessionsList>(new CommandDefinition(
             SqlQueries.Sessions.GetListFiltered,
             new { UserId = userId, Filter = filter },
-            tx)).ToList();
-        await tx.CommitAsync();
+            tx,
+            cancellationToken: cancellationToken))).ToList();
+        await tx.CommitAsync(cancellationToken);
         LogStatusTrim(userId, trimmed);
         return result;
     }

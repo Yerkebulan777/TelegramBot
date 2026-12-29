@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -13,8 +14,12 @@ namespace TelegramBot.Server.Services.Infrastructure.FileSystem;
 public static partial class ProjectCleanup
 {
     /// <summary>По дате из папки удаляется только её формат; подложки, архивы и прочее остаются.</summary>
-    private static readonly Dictionary<string, string> _datedFolders =
-        new(StringComparer.OrdinalIgnoreCase) { [DwgExportPathResolver.DwgExportFolderName] = ".dwg", ["03_PDF"] = ".pdf" };
+    private static readonly FrozenDictionary<string, string> _datedFolders =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [DwgExportPathResolver.DwgExportFolderName] = ".dwg",
+            ["03_PDF"] = ".pdf",
+        }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Здесь ищутся дубликаты; сами *.nwc удаляются из любой папки.</summary>
     private const string NwcFolder = "05_NWC";
@@ -189,7 +194,10 @@ public static partial class ProjectCleanup
     {
         try
         {
-            using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            // Буфер больше стандартных 4 КБ и SequentialScan: сверка читает гигабайты, а на сетевой папке
+            // каждый чанк — отдельный запрос.
+            using var stream = new FileStream(
+                file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, bufferSize: 1 << 16, FileOptions.SequentialScan);
             return Convert.ToHexString(SHA256.HashData(stream));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

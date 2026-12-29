@@ -88,10 +88,17 @@ public static class Program
                     _=services.AddSingleton<RevitTemporaryDirectoryCleaner>();
                     _=services.AddSingleton<ProcessRunner>();
                     _=services.AddSingleton<CommandOrchestrator>();
+                    _=services.AddSingleton<PowerActionDataService>();
+                    _=services.AddSingleton<PowerActionService>();
+                    _=services.AddSingleton<ScheduleDataService>();
+                    _=services.AddSingleton<UserIdleReader>();
+                    _=services.AddSingleton<UserIdleHeartbeatService>();
 
                     _=services.AddHostedService<DatabaseInitializerService>();
                     _=services.AddHostedService(serviceProvider =>
                         serviceProvider.GetRequiredService<RevitTemporaryDirectoryCleaner>());
+                    _=services.AddHostedService(serviceProvider =>
+                        serviceProvider.GetRequiredService<UserIdleHeartbeatService>());
                     _=services.AddHostedService<CommandExecutionService>();
                     _=services.AddHostedService<SessionCleanupService>();
                 })

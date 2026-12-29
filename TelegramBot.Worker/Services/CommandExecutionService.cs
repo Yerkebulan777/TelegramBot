@@ -16,6 +16,7 @@ public sealed class CommandExecutionService(
     CommandDataService commandDataService,
     CommandOrchestrator orchestrator,
     ProcessRunner processRunner,
+    PowerActionService powerActionService,
     SchemaReadyGate schemaReadyGate,
     IOptions<WorkerOptions> workerOptions,
     ILogger<CommandExecutionService> logger,
@@ -25,6 +26,8 @@ public sealed class CommandExecutionService(
     private const int ShutdownBudgetSeconds = 30;
     private const int TaskWaitTimeoutSeconds = 15;
     private const int DefaultCleanupIntervalSeconds = 300;
+    // Меньше countdown перезагрузки: drain обязан закончиться раньше, чем Windows закроет процессы.
+    private const int PowerDrainBudgetSeconds = 25;
 
     private readonly ConcurrentDictionary<int, DateTime> _unresponsiveSince = new();
 
@@ -70,7 +73,12 @@ public sealed class CommandExecutionService(
                             : DefaultCleanupIntervalSeconds);
                     }
 
-                    await orchestrator.TriggerDrainAsync(stoppingToken);
+                    // Действие над питанием — до claim: пока идёт countdown перезагрузки, новые команды не забираются.
+                    await powerActionService.PollAsync(DrainRunningCommandsAsync, stoppingToken);
+                    if (!powerActionService.IsCountdownActive)
+                    {
+                        await orchestrator.TriggerDrainAsync(stoppingToken);
+                    }
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
@@ -304,6 +312,34 @@ public sealed class CommandExecutionService(
         _shutdownCts?.Dispose();
 
         logger.LogInformation("Shutdown done");
+    }
+
+    /// <summary>
+    /// Останавливает текущие команды ради действия над питанием: kill деревьев, ожидание исходов, отпускание
+    /// оставшихся lease — шаги shutdown, но без остановки хоста и монитора. Прерванные команды уходят в retry (§5)
+    /// и запускаются снова после включения.
+    /// </summary>
+    private async Task DrainRunningCommandsAsync(CancellationToken cancellationToken)
+    {
+        var startedAt = DateTime.UtcNow;
+        using var budgetCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budgetCts.CancelAfter(TimeSpan.FromSeconds(PowerDrainBudgetSeconds));
+
+        try
+        {
+            await processRunner.KillAllTrackedAsync(budgetCts.Token);
+        }
+        catch (OperationCanceledException) when (budgetCts.IsCancellationRequested)
+        {
+            logger.LogWarning("Power drain kill >{BudgetSeconds}s", PowerDrainBudgetSeconds);
+        }
+
+        var remaining = Math.Max(1, PowerDrainBudgetSeconds - (int)(DateTime.UtcNow - startedAt).TotalSeconds);
+#pragma warning disable VSTHRD003
+        await WaitForTasksAsync(null, "Running tasks", budgetCts.Token, Math.Min(TaskWaitTimeoutSeconds, remaining));
+#pragma warning restore VSTHRD003
+        await processRunner.ReleaseClaimedLeasesOnShutdownAsync();
+        logger.LogInformation("Power drain done: elapsed={ElapsedSeconds}s", (int)(DateTime.UtcNow - startedAt).TotalSeconds);
     }
 
     private async Task WaitForTasksAsync(Task? single, string name, CancellationToken token, int timeoutSeconds)

@@ -24,7 +24,7 @@ public sealed class SessionsListRenderer(
     private async Task<(string Text, InlineKeyboardMarkup Keyboard)> BuildAsync(
         long userId, string filter, CancellationToken cancellationToken = default)
     {
-        var sessions = await sessionDataService.GetSessionsListFilteredAsync(userId, filter);
+        var sessions = await sessionDataService.GetSessionsListFilteredAsync(userId, filter, cancellationToken);
         var text = $"{StatusFilters.GetTitle(filter)} (всего {sessions.Count})";
         var keyboard = keyboardBuilder.GetSessionsListKeyboard(sessions, filter);
         return (text, keyboard);

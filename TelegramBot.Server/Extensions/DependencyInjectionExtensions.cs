@@ -7,6 +7,7 @@ using TelegramBot.Server.Services.Application;
 using TelegramBot.Server.Services.Application.Handlers;
 using TelegramBot.Server.Services.Ai;
 using TelegramBot.Server.Services.Infrastructure.FileSystem;
+using TelegramBot.Server.Services.Infrastructure.Scheduling;
 using TelegramBot.Server.Services.Infrastructure.Status;
 using TelegramBot.Server.Services.Infrastructure.Telegram;
 
@@ -60,6 +61,11 @@ public static class DependencyInjectionExtensions
         _ = services.AddSingleton<CallbackHandlerBase, CommandSelectionHandler>();
         _ = services.AddSingleton<CallbackHandlerBase, RootPathHandler>();
         _ = services.AddSingleton<CallbackHandlerBase, ProjectCleanupHandler>();
+        // Concrete + forward: их вызывает и SlashCommandService (команды /power и /schedule).
+        _ = services.AddSingleton<PowerHandler>();
+        _ = services.AddSingleton<CallbackHandlerBase>(serviceProvider => serviceProvider.GetRequiredService<PowerHandler>());
+        _ = services.AddSingleton<ScheduleHandler>();
+        _ = services.AddSingleton<CallbackHandlerBase>(serviceProvider => serviceProvider.GetRequiredService<ScheduleHandler>());
         _ = services.AddSingleton<CallbackDispatcher>();
 
         _ = services.AddSingleton<CommandAppService>();
@@ -79,6 +85,8 @@ public static class DependencyInjectionExtensions
         _ = services.AddSingleton<MessageTrackingDataService>();
         _ = services.AddSingleton<NotificationOutboxDataService>();
         _ = services.AddSingleton<FileSystemBrowser>();
+        _ = services.AddSingleton<ScheduleDataService>();
+        _ = services.AddSingleton<PowerActionDataService>();
 
         _ = services.AddSingleton<ITelegramBotClient>(serviceProvider =>
         {
@@ -98,6 +106,7 @@ public static class DependencyInjectionExtensions
         _ = services.AddHostedService<DatabaseInitializerService>();
         _ = services.AddHostedService<TelegramBotHostedService>();
         _ = services.AddHostedService<NotificationSenderService>();
+        _ = services.AddHostedService<ScheduleExecutionService>();
         _ = services.AddHostedService<TrackedMessageCleanupService>();
 
         return services;

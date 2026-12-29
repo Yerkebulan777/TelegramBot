@@ -33,7 +33,8 @@ public sealed class KeyboardBuilder(FileSystemBrowser fileNavigationService)
             : BuildSelectableCommandsKeyboard(session, CommandCatalog.GetByGroup(group));
     }
 
-    public InlineKeyboardMarkup GetRootPathKeyboard(Guid? pendingChangeId = null)
+    /// <summary>Клавиатура администратора в /help: корневой путь, питание компьютера, расписание.</summary>
+    public InlineKeyboardMarkup GetAdminKeyboard(Guid? pendingChangeId = null)
     {
         var buttons = new List<List<InlineKeyboardButton>>
         {
@@ -43,15 +44,104 @@ public sealed class KeyboardBuilder(FileSystemBrowser fileNavigationService)
         if (pendingChangeId.HasValue)
         {
             buttons.Add(
-            new()
-            {
-                InlineKeyboardButton.WithCallbackData("Применить", $"{CallbackPrefixes.ApplyPendingRootPath}{pendingChangeId}"),
-                InlineKeyboardButton.WithCallbackData("Отменить", $"{CallbackPrefixes.CancelPendingRootPath}{pendingChangeId}")
-            });
+                new()
+                {
+                    InlineKeyboardButton.WithCallbackData("Применить", $"{CallbackPrefixes.ApplyPendingRootPath}{pendingChangeId}"),
+                    InlineKeyboardButton.WithCallbackData("Отменить", $"{CallbackPrefixes.CancelPendingRootPath}{pendingChangeId}")
+                });
         }
+
+        buttons.Add([InlineKeyboardButton.WithCallbackData("⏻ Питание компьютера", CallbackPrefixes.Power)]);
+        buttons.Add([InlineKeyboardButton.WithCallbackData("📅 Расписание", CallbackPrefixes.Schedule)]);
 
         return new InlineKeyboardMarkup(buttons);
     }
+
+    /// <summary>
+    /// Меню питания: кнопка с видом действия ведёт на подтверждение, а не выполняет сразу. Пока идёт countdown,
+    /// вместо действий — отмена: сообщение с итогом стирается следующей командой администратора, и эта кнопка
+    /// остаётся путём отменить перезагрузку из Telegram.
+    /// </summary>
+    public static InlineKeyboardMarkup GetPowerKeyboard(bool countdownActive, string? countdownKind)
+    {
+        if (countdownActive && countdownKind is not null)
+        {
+            return new InlineKeyboardMarkup(
+            [
+                [InlineKeyboardButton.WithCallbackData(GetPowerAbortLabel(countdownKind), CallbackPrefixes.PowerAbort)],
+                [InlineKeyboardButton.WithCallbackData("📅 Расписание", CallbackPrefixes.Schedule)],
+                [InlineKeyboardButton.WithCallbackData(ButtonTexts.Cancel, CallbackPrefixes.CancelCommandSelection)]
+            ]);
+        }
+
+        return new InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton.WithCallbackData($"{ScheduleFormatter.ActionIcon(PowerActionKinds.Reboot)} Перезагрузить", $"{CallbackPrefixes.Power}{PowerActionKinds.Reboot}")],
+            [InlineKeyboardButton.WithCallbackData($"{ScheduleFormatter.ActionIcon(PowerActionKinds.Shutdown)} Выключить", $"{CallbackPrefixes.Power}{PowerActionKinds.Shutdown}")],
+            [InlineKeyboardButton.WithCallbackData("📅 Расписание", CallbackPrefixes.Schedule)],
+            [InlineKeyboardButton.WithCallbackData(ButtonTexts.Cancel, CallbackPrefixes.CancelCommandSelection)]
+        ]);
+    }
+
+    public static InlineKeyboardMarkup GetPowerConfirmKeyboard(string actionKind) =>
+        new(
+        [
+            [InlineKeyboardButton.WithCallbackData(
+                $"✅ {ScheduleFormatter.ActionCommand(actionKind)}", $"{CallbackPrefixes.PowerConfirm}{actionKind}")],
+            [InlineKeyboardButton.WithCallbackData("◀️ Назад", CallbackPrefixes.Power)]
+        ]);
+
+    /// <summary>Кнопка отмены; действует, пока идёт countdown.</summary>
+    public static InlineKeyboardMarkup GetPowerAbortKeyboard(string actionKind) =>
+        new([[InlineKeyboardButton.WithCallbackData(GetPowerAbortLabel(actionKind), CallbackPrefixes.PowerAbort)]]);
+
+    private static string GetPowerAbortLabel(string actionKind) =>
+        $"❌ Отменить {(actionKind == PowerActionKinds.Reboot ? "перезагрузку" : "выключение")}";
+
+    /// <summary>Кнопка «Без действий» листает варианты порога; текущий — в подписи.</summary>
+    public static InlineKeyboardMarkup GetScheduleListKeyboard(
+        IReadOnlyList<ScheduleItem> schedules, DateTime nowUtc, TimeSpan idleThreshold)
+    {
+        var buttons = schedules
+            .Select(schedule => new List<InlineKeyboardButton>
+            {
+                InlineKeyboardButton.WithCallbackData(
+                    TruncateListButtonText(
+                        $"❌ {ScheduleFormatter.DescribeCondition(schedule, nowUtc)} — {ScheduleFormatter.DescribeAction(schedule.ActionKind)}"),
+                    $"{CallbackPrefixes.ScheduleDelete}{schedule.ScheduleId}")
+            })
+            .ToList();
+
+        buttons.Add([InlineKeyboardButton.WithCallbackData("➕ Добавить", CallbackPrefixes.ScheduleAdd)]);
+        buttons.Add([InlineKeyboardButton.WithCallbackData(
+            $"⏸ Без действий: {ScheduleFormatter.FormatDuration(idleThreshold)}", CallbackPrefixes.ScheduleIdle)]);
+        buttons.Add([InlineKeyboardButton.WithCallbackData(ButtonTexts.Cancel, CallbackPrefixes.CancelCommandSelection)]);
+
+        return new InlineKeyboardMarkup(buttons);
+    }
+
+    public static InlineKeyboardMarkup GetScheduleAddKeyboard() =>
+        new(
+        [
+            [InlineKeyboardButton.WithCallbackData($"{ScheduleFormatter.ActionIcon(PowerActionKinds.Shutdown)} Выключение", $"{CallbackPrefixes.ScheduleKind}{PowerActionKinds.Shutdown}")],
+            [InlineKeyboardButton.WithCallbackData($"{ScheduleFormatter.ActionIcon(PowerActionKinds.Reboot)} Перезагрузка", $"{CallbackPrefixes.ScheduleKind}{PowerActionKinds.Reboot}")],
+            [InlineKeyboardButton.WithCallbackData("◀️ Назад", CallbackPrefixes.Schedule)]
+        ]);
+
+    public static InlineKeyboardMarkup GetScheduleKindKeyboard(string actionKind) =>
+        new(
+        [
+            [InlineKeyboardButton.WithCallbackData("📅 По дням недели", $"{CallbackPrefixes.ScheduleKind}{actionKind}:{ScheduleKinds.Weekly}")],
+            [InlineKeyboardButton.WithCallbackData("⏱ Через интервал", $"{CallbackPrefixes.ScheduleKind}{actionKind}:{ScheduleKinds.Once}")],
+            [InlineKeyboardButton.WithCallbackData("◀️ Назад", CallbackPrefixes.ScheduleAdd)]
+        ]);
+
+    public static InlineKeyboardMarkup GetSchedulePreviewKeyboard() =>
+        new(
+        [
+            [InlineKeyboardButton.WithCallbackData("✅ Создать", CallbackPrefixes.ScheduleCreate)],
+            [InlineKeyboardButton.WithCallbackData(ButtonTexts.Cancel, CallbackPrefixes.CancelCommandSelection)]
+        ]);
 
     /// <summary>Строит клавиатуру списка сессий с фильтрами, без постраничной навигации.</summary>
     public InlineKeyboardMarkup GetSessionsListKeyboard(List<SessionsList> sessionsList, string currentFilter)

@@ -102,7 +102,8 @@ public sealed class SelectionFlow
     public static Level GetLevel(string path, string rootPath, string projectDirectoryName)
     {
         var normalized = Normalize(path);
-        if (normalized == Normalize(rootPath))
+        var normalizedRoot = Normalize(rootPath);
+        if (normalized == normalizedRoot)
         {
             return Level.Project;
         }
@@ -114,7 +115,7 @@ public sealed class SelectionFlow
 
         // Check if current path is inside projectDirectoryName (including deeper subfolders)
         var current = normalized;
-        while (current != null && current != Normalize(rootPath))
+        while (current != null && current != normalizedRoot)
         {
             var folderName = Path.GetFileName(current);
             if (string.Equals(folderName, projectDirectoryName, StringComparison.OrdinalIgnoreCase))
@@ -209,8 +210,17 @@ public sealed class SelectionFlow
         {
             // Снятый раздел не должен незаметно уйти в отправку файлами, выбранными в нём раньше.
             var prefix = sectionPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            var removedFiles = _selectedFiles.Where(file => file.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray();
-            _ = _selectedFiles.RemoveWhere(file => file.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+            var removedFiles = new List<string>();
+            _ = _selectedFiles.RemoveWhere(file =>
+            {
+                if (!file.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                removedFiles.Add(file);
+                return true;
+            });
             return () =>
             {
                 _ = _selectedSections.Add(sectionPath);

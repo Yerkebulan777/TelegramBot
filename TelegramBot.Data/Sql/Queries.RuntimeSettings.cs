@@ -63,5 +63,18 @@ internal static partial class SqlQueries
             UPDATE RuntimeSettings
             SET SettingValue = @Change, UpdatedByUserId = @UpdatedByUserId, UpdatedAt = NOW()
             WHERE SettingKey = 'pending_root_path_change';";
+
+        internal const string GetScheduleIdleMinutes = @"
+            SELECT SettingValue FROM RuntimeSettings
+            WHERE SettingKey = 'schedule_idle_minutes';";
+
+        // Сколько никто не трогает клавиатуру и мышь, чтобы расписание сработало; одно для всех расписаний.
+        internal const string UpsertScheduleIdleMinutes = @"
+            INSERT INTO RuntimeSettings (SettingKey, SettingValue, UpdatedByUserId)
+            VALUES ('schedule_idle_minutes', @Minutes::TEXT, @UpdatedByUserId)
+            ON CONFLICT (SettingKey) DO UPDATE
+            SET SettingValue = EXCLUDED.SettingValue,
+                UpdatedByUserId = EXCLUDED.UpdatedByUserId,
+                UpdatedAt = NOW();";
     }
 }
