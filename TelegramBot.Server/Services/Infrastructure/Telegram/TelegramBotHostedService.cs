@@ -60,9 +60,9 @@ public sealed class TelegramBotHostedService(
         [
             new() { Command = "export", Description = "Export to different formats" },
             new() { Command = "automation", Description = "Automation features" },
-            new() { Command = "ask", Description = "Ask a question about model data" },
             new() { Command = "status", Description = "Check your command queue" },
-            new() { Command = "help", Description = "Show help menu" }
+            new() { Command = "help", Description = "Show help menu" },
+            new() { Command = "ask", Description = "Ask a question about model data" }
         ];
 
         logger.LogInformation("Configuring bot commands: count={Count}", commands.Length);

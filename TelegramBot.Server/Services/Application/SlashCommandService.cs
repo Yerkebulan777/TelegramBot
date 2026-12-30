@@ -451,8 +451,8 @@ public sealed class SlashCommandService(
             .AppendLine("/export — экспорт файлов в PDF, DWG, NWC, IFC, VRPACK")
             .AppendLine("/automation — автоматизация задач связанными с BIM")
             .AppendLine("/status — статус выполнения задач и управление сессиями")
-            .AppendLine("/ask — вопрос по данным модели (нужен экспорт DATA)")
             .AppendLine("/help — справка по командам")
+            .AppendLine("/ask — вопрос по данным модели (нужен экспорт DATA)")
             .AppendLine()
             .AppendLine($"Корневой путь: {rootPath}")
             .Append(activePendingChange is null
