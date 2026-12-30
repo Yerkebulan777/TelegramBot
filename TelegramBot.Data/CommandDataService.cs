@@ -241,13 +241,29 @@ public sealed class CommandDataService(
         }
     }
 
-    /// <summary>Читает завершённые команды владельца, при необходимости ограничивая сессией.</summary>
-    public async Task<List<CommandRerunSnapshot>> GetCommandRerunSnapshotsAsync(int[] commandIds, int? sessionId, long userId)
+    /// <summary>Читает завершённые команды владельца по списку ID, при необходимости ограничивая сессией и типом команды.</summary>
+    public async Task<List<CommandRerunSnapshot>> GetCommandRerunSnapshotsAsync(
+        int[] commandIds, long userId, int? sessionId = null, string? commandText = null)
+    {
+        if (commandIds.Length == 0)
+        {
+            return [];
+        }
+
+        await using var conn = await CreateOpenConnectionAsync();
+        return (await conn.QueryAsync<CommandRerunSnapshot>(
+            SqlQueries.Commands.GetRerunSnapshotsByIds,
+            new { CommandIds = commandIds, SessionId = sessionId, CommandText = commandText?.ToUpperInvariant(), UserId = userId })).ToList();
+    }
+
+    /// <summary>Читает все завершённые команды владельца в сессии, при необходимости ограничивая типом команды.</summary>
+    public async Task<List<CommandRerunSnapshot>> GetSessionRerunSnapshotsAsync(
+        int sessionId, long userId, string? commandText = null)
     {
         await using var conn = await CreateOpenConnectionAsync();
         return (await conn.QueryAsync<CommandRerunSnapshot>(
-            SqlQueries.Commands.GetRerunSnapshots,
-            new { CommandIds = commandIds, SessionId = sessionId, UserId = userId })).ToList();
+            SqlQueries.Commands.GetRerunSnapshotsBySession,
+            new { SessionId = sessionId, CommandText = commandText?.ToUpperInvariant(), UserId = userId })).ToList();
     }
 
     /// <summary>Файлы из списка, для которых сейчас есть активная команда (<c>pending</c> или <c>processing</c>).</summary>

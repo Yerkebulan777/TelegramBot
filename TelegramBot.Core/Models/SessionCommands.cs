@@ -15,4 +15,7 @@ public sealed class SessionCommands
 
     /// <summary>Есть что объяснить пользователю: сбой или предупреждение.</summary>
     public bool HasFailureDetail => Status == Statuses.Failed || !string.IsNullOrWhiteSpace(ErrorMessage);
+
+    /// <summary>Команда завершена и может быть поставлена повторно.</summary>
+    public bool CanRerun => Status is Statuses.Done or Statuses.Failed;
 }

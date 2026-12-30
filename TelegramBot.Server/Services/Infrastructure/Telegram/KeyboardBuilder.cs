@@ -219,7 +219,7 @@ public sealed class KeyboardBuilder(FileSystemBrowser fileNavigationService)
         buttons.Add(tabRow);
 
         var isFiltered = !string.IsNullOrEmpty(selectedFilter)
-            && !string.Equals(selectedFilter, "ALL", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(selectedFilter, StatusFilters.All, StringComparison.OrdinalIgnoreCase)
             && !string.Equals(selectedFilter, "SUMMARY", StringComparison.OrdinalIgnoreCase);
 
         var deleteAllCallback = isFiltered
@@ -233,19 +233,32 @@ public sealed class KeyboardBuilder(FileSystemBrowser fileNavigationService)
             InlineKeyboardButton.WithCallbackData(deleteAllLabel, deleteAllCallback)
         ]);
 
-        if (isFiltered)
-        {
-            buttons.Add(rerunSelection is null
-                ? [InlineKeyboardButton.WithCallbackData("🔁 Выбрать файлы для повтора", $"{CallbackPrefixes.RerunSelection}{sessionId}:{selectedFilter}")]
-                : [
-                    InlineKeyboardButton.WithCallbackData($"🔁 Повторить ({rerunSelection.Count})", $"{CallbackPrefixes.RerunSelected}{sessionId}:{selectedFilter}"),
-                    InlineKeyboardButton.WithCallbackData("Отмена", $"{CallbackPrefixes.RerunSelection}{sessionId}:{selectedFilter}")
-                ]);
-        }
-
         var visibleCommands = isFiltered
             ? sessionCommands.Where(c => string.Equals(c.Command, selectedFilter, StringComparison.OrdinalIgnoreCase)).ToList()
             : sessionCommands;
+
+        var finishedVisibleCount = visibleCommands.Count(static c => c.CanRerun);
+
+        if (rerunSelection is not null)
+        {
+            buttons.Add(
+            [
+                InlineKeyboardButton.WithCallbackData($"🔁 Повторить ({rerunSelection.Count})", $"{CallbackPrefixes.RerunSelected}{sessionId}:{selectedFilter}"),
+                InlineKeyboardButton.WithCallbackData("Отмена", $"{CallbackPrefixes.RerunSelection}{sessionId}:{selectedFilter}")
+            ]);
+        }
+        else if (finishedVisibleCount > 0)
+        {
+            var rerunAllLabel = finishedVisibleCount == 1
+                ? $"🔁 Повторить ({visibleCommands.First(static c => c.CanRerun).Command})"
+                : isFiltered ? $"🔁 Повторить все ({selectedFilter})" : "🔁 Повторить всё";
+
+            buttons.Add([InlineKeyboardButton.WithCallbackData(rerunAllLabel, $"{CallbackPrefixes.RerunAll}{sessionId}:{selectedFilter}")]);
+            if (finishedVisibleCount > 1)
+            {
+                buttons.Add([InlineKeyboardButton.WithCallbackData("🔁 Выбрать для повтора", $"{CallbackPrefixes.RerunSelection}{sessionId}:{selectedFilter}")]);
+            }
+        }
 
         var (clampedFilePage, totalFilePages) = Pagination.Calculate(visibleCommands.Count, page, SessionsPageSize);
 
@@ -257,7 +270,7 @@ public sealed class KeyboardBuilder(FileSystemBrowser fileNavigationService)
             var commandPrefix = isFiltered || uniqueCommands.Count == 1 ? "" : $"{sessionCommand.Command}: ";
             var label = $"{(rerunSelection?.Contains(sessionCommand.CommandId) == true ? "☑️ " : "")}{statusIcon} {commandPrefix}{fileName}";
 
-            var callback = rerunSelection is not null && sessionCommand.Status is Statuses.Done or Statuses.Failed
+            var callback = rerunSelection is not null && sessionCommand.CanRerun
                 ? $"{CallbackPrefixes.RerunToggle}{sessionCommand.CommandId}:{selectedFilter}:{clampedFilePage}"
                 : $"{CallbackPrefixes.DeleteCommand}{sessionCommand.CommandId}:{selectedFilter}";
 

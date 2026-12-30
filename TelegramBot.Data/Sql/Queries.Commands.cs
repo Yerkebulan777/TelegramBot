@@ -143,17 +143,32 @@ internal static partial class SqlQueries
               AND s.Status != 'Deleted'
             LIMIT 1;";
 
-        internal const string GetRerunSnapshots = @"
+        internal const string GetRerunSnapshotsByIds = @"
             SELECT c.CommandId AS SourceCommandId, c.CommandText, c.FilePath, c.RootPath, c.Priority, c.ModelPaths, s.ProjectName
             FROM Commands c
             JOIN Sessions s ON s.SessionId = c.SessionId
             WHERE c.CommandId = ANY(@CommandIds)
               AND (@SessionId::integer IS NULL OR c.SessionId = @SessionId)
+              AND (@CommandText::text IS NULL OR c.CommandText = @CommandText)
               AND c.Status IN ('Done', 'Failed')
               AND c.FilePath IS NOT NULL
               AND c.RootPath IS NOT NULL
               AND s.UserId = @UserId
-              AND s.Status != 'Deleted';";
+              AND s.Status != 'Deleted'
+            ORDER BY c.ExecutionOrder, c.CommandId;";
+
+        internal const string GetRerunSnapshotsBySession = @"
+            SELECT c.CommandId AS SourceCommandId, c.CommandText, c.FilePath, c.RootPath, c.Priority, c.ModelPaths, s.ProjectName
+            FROM Commands c
+            JOIN Sessions s ON s.SessionId = c.SessionId
+            WHERE c.SessionId = @SessionId
+              AND (@CommandText::text IS NULL OR c.CommandText = @CommandText)
+              AND c.Status IN ('Done', 'Failed')
+              AND c.FilePath IS NOT NULL
+              AND c.RootPath IS NOT NULL
+              AND s.UserId = @UserId
+              AND s.Status != 'Deleted'
+            ORDER BY c.ExecutionOrder, c.CommandId;";
 
         internal const string UpdateStatus = @"
             UPDATE Commands

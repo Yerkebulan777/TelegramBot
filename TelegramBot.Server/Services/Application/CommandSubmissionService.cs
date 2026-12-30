@@ -39,7 +39,7 @@ public sealed class CommandSubmissionService(
     {
         internal sealed record Unavailable : RerunResult;
         internal sealed record MixedSettings : RerunResult;
-        internal sealed record Attempted(SessionCreateResult Session, int SourceCommandId, string CorrelationId) : RerunResult;
+        internal sealed record Attempted(SessionCreateResult Session, int SourceCommandId, int SourceCount, string CorrelationId) : RerunResult;
     }
 
     internal async Task<SelectionResult> SubmitSelectionAsync(
@@ -133,33 +133,45 @@ public sealed class CommandSubmissionService(
             session, correlationId, requestedFileCount, queuedCommands, queuedFiles, upToDateExports, missingFiles);
     }
 
-    internal async Task<RerunResult> SubmitRerunAsync(
-        long userId, string username, int[] commandIds, (int SessionId, string Filter)? selection = null)
+    internal async Task<RerunResult> SubmitRerunCommandsAsync(
+        long userId, string username, int[] commandIds, int? sessionId = null, string? commandFilter = null)
     {
-        var sources = await commandDataService.GetCommandRerunSnapshotsAsync(commandIds, selection?.SessionId, userId);
-        if (sources.Count == 0 || sources.Count != commandIds.Length)
+        if (commandIds.Length == 0)
         {
             return new RerunResult.Unavailable();
         }
 
+        var sources = await commandDataService.GetCommandRerunSnapshotsAsync(commandIds, userId, sessionId, commandFilter);
+        return sources.Count != commandIds.Length
+            ? new RerunResult.Unavailable()
+            : await SubmitRerunSnapshotsAsync(userId, username, sources);
+    }
+
+    internal async Task<RerunResult> SubmitRerunSessionAsync(
+        long userId, string username, int sessionId, string? commandFilter = null)
+    {
+        var sources = await commandDataService.GetSessionRerunSnapshotsAsync(sessionId, userId, commandFilter);
+        return sources.Count == 0
+            ? new RerunResult.Unavailable()
+            : await SubmitRerunSnapshotsAsync(userId, username, sources);
+    }
+
+    private async Task<RerunResult> SubmitRerunSnapshotsAsync(
+        long userId, string username, List<CommandRerunSnapshot> sources)
+    {
         var first = sources[0];
-        var command = selection?.Filter ?? first.CommandText;
-        if (sources.Any(source => source.CommandText != command))
-        {
-            return new RerunResult.Unavailable();
-        }
-        if (sources.Any(source => source.RootPath != first.RootPath || source.Priority != first.Priority))
+        if (sources.Any(source => source.RootPath != first.RootPath))
         {
             return new RerunResult.MixedSettings();
         }
 
         var pairs = sources
-            .SelectMany(source => (source.ModelPaths?.Split('\n') ?? [])
+            .SelectMany(source => (source.ModelPaths?.Split('\n', StringSplitOptions.RemoveEmptyEntries) ?? [])
                 .Select(path => new CommandQueueItem(CommandCodes.Nwc, path, CommandTraits.GetPriority(CommandCodes.Nwc)))
                 .Append(new CommandQueueItem(source.CommandText, source.FilePath, source.Priority, source.ModelPaths)))
             .ToArray();
         var (session, correlationId) = await QueueAsync(userId, username, first.RootPath, first.ProjectName, pairs);
-        return new RerunResult.Attempted(session, first.SourceCommandId, correlationId);
+        return new RerunResult.Attempted(session, first.SourceCommandId, sources.Count, correlationId);
     }
 
     private async Task<(SessionCreateResult Session, string CorrelationId)> QueueAsync(

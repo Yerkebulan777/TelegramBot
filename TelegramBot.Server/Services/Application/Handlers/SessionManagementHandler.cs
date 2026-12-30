@@ -31,7 +31,8 @@ public sealed class SessionManagementHandler(
         CallbackPrefixes.RerunCommand,
         CallbackPrefixes.RerunSelection,
         CallbackPrefixes.RerunToggle,
-        CallbackPrefixes.RerunSelected
+        CallbackPrefixes.RerunSelected,
+        CallbackPrefixes.RerunAll
     ];
 
     public override Task HandleAsync(CallbackContext context, CancellationToken cancellationToken = default)
@@ -52,6 +53,7 @@ public sealed class SessionManagementHandler(
             CallbackPrefixes.RerunSelection => HandleRerunSelectionAsync(context),
             CallbackPrefixes.RerunToggle => HandleRerunToggleAsync(context),
             CallbackPrefixes.RerunSelected => HandleRerunSelectedAsync(context),
+            CallbackPrefixes.RerunAll => HandleRerunAllAsync(context),
             _ => Task.CompletedTask
         };
     }
@@ -86,6 +88,7 @@ public sealed class SessionManagementHandler(
     /// <summary>Загружает команды сессии и редактирует сообщение клавиатурой/текстом списка файлов.</summary>
     private async Task RenderCommandsViewAsync(CallbackContext context, int sessionId, string filter, int page = 0)
     {
+        filter = NormalizeViewFilter(filter);
         context.Session.SessionId = sessionId;
 
         var sessionStatus = await TryGetOwnedSessionAsync(context, sessionId);
@@ -105,7 +108,7 @@ public sealed class SessionManagementHandler(
             selecting ? context.Session.RerunCommandIds : null);
         await outputService.EditMessageTextWithKeyboardAsync(
             context.UserId, context.MessageId, SessionsListRenderer.BuildStatusReply(sessionStatus, sessionCommands)
-                + (selecting ? "\nВыберите завершённые файлы для повтора." : ""), keyboard);
+                + (selecting ? "\nВыберите завершённые команды для повтора." : ""), keyboard);
         context.Session.StatusMessageId = context.MessageId;
     }
 
@@ -118,7 +121,7 @@ public sealed class SessionManagementHandler(
             return;
         }
 
-        filter = string.IsNullOrEmpty(filter) ? "ALL" : filter;
+        filter = NormalizeViewFilter(filter);
         var session = context.Session;
 
         if (string.Equals(filter, "SUMMARY", StringComparison.OrdinalIgnoreCase))
@@ -174,7 +177,7 @@ public sealed class SessionManagementHandler(
             return;
         }
 
-        filter = string.IsNullOrEmpty(filter) ? "ALL" : filter;
+        filter = NormalizeViewFilter(filter);
         var sessionId = await ResolveSessionByCommandAsync(context, commandId);
         if (!sessionId.HasValue)
         {
@@ -267,7 +270,7 @@ public sealed class SessionManagementHandler(
             return;
         }
 
-        filter = string.IsNullOrEmpty(filter) ? "ALL" : filter;
+        filter = NormalizeViewFilter(filter);
         Logger.LogInformation("{Username} delete cmd {CommandId}", context.Username, commandId);
 
         var sessionId = await ResolveSessionByCommandAsync(context, commandId);
@@ -303,7 +306,7 @@ public sealed class SessionManagementHandler(
         }
 
         context.Session.SessionId = sessionId;
-        await HandlePostDeletionAsync(context, sessionId, "ALL", cancellationToken);
+        await HandlePostDeletionAsync(context, sessionId, StatusFilters.All, cancellationToken);
 
     }
 
@@ -311,9 +314,13 @@ public sealed class SessionManagementHandler(
 
     private async Task HandleRerunSelectionAsync(CallbackContext context)
     {
-        if (!TryParseCompoundId(context, out var sessionId, out var filter)
-            || string.IsNullOrWhiteSpace(filter) || filter is "ALL" or "SUMMARY"
-            || await TryGetOwnedSessionAsync(context, sessionId) is null)
+        if (!TryParseCompoundId(context, out var sessionId, out var filter))
+        {
+            return;
+        }
+
+        filter = NormalizeViewFilter(filter);
+        if (filter == "SUMMARY" || await TryGetOwnedSessionAsync(context, sessionId) is null)
         {
             return;
         }
@@ -329,17 +336,16 @@ public sealed class SessionManagementHandler(
         var parts = context.ParsedCallback.Argument.Split(':', 3);
         if (parts.Length != 3 || !int.TryParse(parts[0], out var commandId) || commandId <= 0
             || !int.TryParse(parts[2], out var page) || page < 0
-            || context.Session.RerunSelection is not { } selection || selection.Filter != parts[1])
+            || context.Session.RerunSelection is not { } selection || selection.Filter != NormalizeViewFilter(parts[1]))
         {
             return;
         }
 
         var command = await sessionDataService.GetSessionCommandAsync(commandId, context.UserId, selection.SessionId);
-        if (command is not null && (command.Command != selection.Filter || command.Status is not (Statuses.Done or Statuses.Failed)))
-        {
-            command = null;
-        }
-        if (command is null)
+        var commandFilter = ToCommandFilter(selection.Filter);
+        if (command is null
+            || !command.CanRerun
+            || (commandFilter is not null && !string.Equals(command.Command, commandFilter, StringComparison.OrdinalIgnoreCase)))
         {
             await outputService.AnswerCallbackAsync(context, "⚠️ Команда уже активна или недоступна");
             return;
@@ -352,10 +358,37 @@ public sealed class SessionManagementHandler(
         await RenderCommandsViewAsync(context, selection.SessionId, selection.Filter, page);
     }
 
+    private async Task HandleRerunAllAsync(CallbackContext context)
+    {
+        if (!TryParseCompoundId(context, out var sessionId, out var filter))
+        {
+            return;
+        }
+
+        filter = NormalizeViewFilter(filter);
+        if (filter == "SUMMARY")
+        {
+            return;
+        }
+
+        var commandFilter = ToCommandFilter(filter);
+        Logger.LogInformation("{Username} rerun all cmds in session {SessionId} filter={Filter}",
+            context.Username, sessionId, commandFilter ?? StatusFilters.All);
+        await TryRerunAsync(
+            context,
+            () => commandSubmissionService.SubmitRerunSessionAsync(context.UserId, context.Username, sessionId, commandFilter),
+            sessionId, commandFilter, null);
+    }
+
     private async Task HandleRerunSelectedAsync(CallbackContext context)
     {
-        if (!TryParseCompoundId(context, out var sessionId, out var filter)
-            || context.Session.RerunSelection != (sessionId, filter))
+        if (!TryParseCompoundId(context, out var sessionId, out var filter))
+        {
+            return;
+        }
+
+        filter = NormalizeViewFilter(filter);
+        if (context.Session.RerunSelection != (sessionId, filter))
         {
             return;
         }
@@ -363,20 +396,15 @@ public sealed class SessionManagementHandler(
         var ids = context.Session.RerunCommandIds.ToArray();
         if (ids.Length == 0)
         {
-            await outputService.AnswerCallbackAsync(context, "⚠️ Выберите файлы");
+            await outputService.AnswerCallbackAsync(context, "⚠️ Выберите команды");
             return;
         }
 
-        try
-        {
-            var result = await commandSubmissionService.SubmitRerunAsync(context.UserId, context.Username, ids, (sessionId, filter));
-            await ShowRerunResultAsync(context, result);
-        }
-        catch (Exception ex)
-        {
-            Logger.LogError(ex, "Rerun selection submission failed: session={SessionId}", sessionId);
-            await outputService.AnswerCallbackAsync(context, "⚠️ Не удалось создать задание");
-        }
+        var commandFilter = ToCommandFilter(filter);
+        await TryRerunAsync(
+            context,
+            () => commandSubmissionService.SubmitRerunCommandsAsync(context.UserId, context.Username, ids, sessionId, commandFilter),
+            sessionId, commandFilter, ids);
     }
 
     /// <summary>Создаёт новое задание из снимка завершённой команды.</summary>
@@ -388,15 +416,31 @@ public sealed class SessionManagementHandler(
         }
 
         Logger.LogInformation("{Username} rerun source cmd {CommandId}", context.Username, commandId);
+        await TryRerunAsync(
+            context,
+            () => commandSubmissionService.SubmitRerunCommandsAsync(context.UserId, context.Username, [commandId]),
+            null, null, [commandId]);
+    }
 
+    private static string NormalizeViewFilter(string filter) =>
+        string.IsNullOrWhiteSpace(filter) ? StatusFilters.All : filter.ToUpperInvariant();
+
+    private static string? ToCommandFilter(string filter) =>
+        filter == StatusFilters.All ? null : filter;
+
+    private async Task TryRerunAsync(
+        CallbackContext context, Func<Task<CommandSubmissionService.RerunResult>> submit,
+        int? sessionId, string? commandFilter, int[]? commandIds)
+    {
         try
         {
-            var result = await commandSubmissionService.SubmitRerunAsync(context.UserId, context.Username, [commandId]);
+            var result = await submit();
             await ShowRerunResultAsync(context, result);
         }
         catch (Exception ex)
         {
-            Logger.LogError(ex, "Rerun submission failed: source={SourceCommandId}", commandId);
+            Logger.LogError(ex, "Rerun submission failed: session={SessionId}, filter={Filter}, commandIds={CommandIds}",
+                sessionId, commandFilter, commandIds);
             await outputService.AnswerCallbackAsync(context, "⚠️ Не удалось создать задание");
         }
     }
@@ -419,20 +463,20 @@ public sealed class SessionManagementHandler(
         }
         if (created.Status != SessionCreateStatus.Created || created.SessionId is null)
         {
-            Logger.LogInformation("Rerun skipped: source={SourceCommandId}, activeConflicts={ConflictCount}",
-                attempt.SourceCommandId, created.SkippedPairs.Count);
+            Logger.LogInformation("Rerun skipped: source={SourceCommandId}, count={SourceCount}, activeConflicts={ConflictCount}",
+                attempt.SourceCommandId, attempt.SourceCount, created.SkippedPairs.Count);
             await outputService.AnswerCallbackAsync(context, "⏳ Уже поставлено или выполняется");
             return;
         }
 
-        Logger.LogInformation("Rerun queued: source={SourceCommandId}, session={SessionId}, corr={CorrelationId}",
-            attempt.SourceCommandId, created.SessionId.Value, attempt.CorrelationId);
+        Logger.LogInformation("Rerun queued: source={SourceCommandId}, count={SourceCount}, session={SessionId}, corr={CorrelationId}",
+            attempt.SourceCommandId, attempt.SourceCount, created.SessionId.Value, attempt.CorrelationId);
         context.Session.RerunSelection = null;
         context.Session.RerunCommandIds.Clear();
         await outputService.AnswerCallbackAsync(context, created.SkippedPairs.Count > 0
             ? $"🔁 Создано задание; пропущено активных: {created.SkippedPairs.Count}"
             : "🔁 Новое задание создано");
-        await RenderCommandsViewAsync(context, created.SessionId.Value, "ALL");
+        await RenderCommandsViewAsync(context, created.SessionId.Value, StatusFilters.All);
     }
 
     // ────────────────────── Shared Helpers ──────────────────────

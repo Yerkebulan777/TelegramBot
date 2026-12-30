@@ -100,6 +100,9 @@ public static class CallbackPrefixes
     public const string RerunToggle = "RERUNTOGGLE:";
     public const string RerunSelected = "RERUNSELECTED:";
 
+    /// <summary>Повторный запуск всех завершённых команд сессии или выбранного типа. Аргумент: "sessionId:filter".</summary>
+    public const string RerunAll = "RERUNALL:";
+
     /// <summary>Изменение общего корневого UNC-пути.</summary>
     public const string RootPath = "ROOTPATH:";
 
