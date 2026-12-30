@@ -58,38 +58,22 @@ public sealed class KeyboardBuilder(FileSystemBrowser fileNavigationService)
     }
 
     /// <summary>
-    /// Меню питания: кнопка с видом действия ведёт на подтверждение, а не выполняет сразу. Пока идёт countdown,
-    /// вместо действий — отмена: сообщение с итогом стирается следующей командой администратора, и эта кнопка
-    /// остаётся путём отменить перезагрузку из Telegram.
+    /// Меню питания: перезагрузка и выключение — только по расписанию, кнопок разового действия нет.
+    /// Пока идёт countdown, первой строкой — отмена: сообщение с итогом стирается следующей командой
+    /// администратора, и эта кнопка остаётся путём отменить перезагрузку из Telegram.
     /// </summary>
     public static InlineKeyboardMarkup GetPowerKeyboard(bool countdownActive, string? countdownKind)
     {
+        var buttons = new List<List<InlineKeyboardButton>>();
         if (countdownActive && countdownKind is not null)
         {
-            return new InlineKeyboardMarkup(
-            [
-                [InlineKeyboardButton.WithCallbackData(GetPowerAbortLabel(countdownKind), CallbackPrefixes.PowerAbort)],
-                [InlineKeyboardButton.WithCallbackData("📅 Расписание", CallbackPrefixes.Schedule)],
-                [InlineKeyboardButton.WithCallbackData(ButtonTexts.Cancel, CallbackPrefixes.CancelCommandSelection)]
-            ]);
+            buttons.Add([InlineKeyboardButton.WithCallbackData(GetPowerAbortLabel(countdownKind), CallbackPrefixes.PowerAbort)]);
         }
 
-        return new InlineKeyboardMarkup(
-        [
-            [InlineKeyboardButton.WithCallbackData($"{ScheduleFormatter.ActionIcon(PowerActionKinds.Reboot)} Перезагрузить", $"{CallbackPrefixes.Power}{PowerActionKinds.Reboot}")],
-            [InlineKeyboardButton.WithCallbackData($"{ScheduleFormatter.ActionIcon(PowerActionKinds.Shutdown)} Выключить", $"{CallbackPrefixes.Power}{PowerActionKinds.Shutdown}")],
-            [InlineKeyboardButton.WithCallbackData("📅 Расписание", CallbackPrefixes.Schedule)],
-            [InlineKeyboardButton.WithCallbackData(ButtonTexts.Cancel, CallbackPrefixes.CancelCommandSelection)]
-        ]);
+        buttons.Add([InlineKeyboardButton.WithCallbackData("📅 Расписание", CallbackPrefixes.Schedule)]);
+        buttons.Add([InlineKeyboardButton.WithCallbackData(ButtonTexts.Cancel, CallbackPrefixes.CancelCommandSelection)]);
+        return new(buttons);
     }
-
-    public static InlineKeyboardMarkup GetPowerConfirmKeyboard(string actionKind) =>
-        new(
-        [
-            [InlineKeyboardButton.WithCallbackData(
-                $"✅ {ScheduleFormatter.ActionCommand(actionKind)}", $"{CallbackPrefixes.PowerConfirm}{actionKind}")],
-            [InlineKeyboardButton.WithCallbackData("◀️ Назад", CallbackPrefixes.Power)]
-        ]);
 
     /// <summary>Кнопка отмены; действует, пока идёт countdown.</summary>
     public static InlineKeyboardMarkup GetPowerAbortKeyboard(string actionKind) =>
@@ -135,6 +119,21 @@ public sealed class KeyboardBuilder(FileSystemBrowser fileNavigationService)
             [InlineKeyboardButton.WithCallbackData("⏱ Через интервал", $"{CallbackPrefixes.ScheduleKind}{actionKind}:{ScheduleKinds.Once}")],
             [InlineKeyboardButton.WithCallbackData("◀️ Назад", CallbackPrefixes.ScheduleAdd)]
         ]);
+
+    /// <summary>Фиксированные интервалы разового расписания: выбор кнопкой вместо ввода текстом.</summary>
+    public static InlineKeyboardMarkup GetScheduleIntervalKeyboard(string actionKind)
+    {
+        var rows = ScheduleRules.IntervalChoicesMinutes
+            .Chunk(4)
+            .Select(chunk => chunk
+                .Select(minutes => InlineKeyboardButton.WithCallbackData(
+                    ScheduleFormatter.FormatDuration(TimeSpan.FromMinutes(minutes)),
+                    $"{CallbackPrefixes.ScheduleInterval}{actionKind}:{minutes}"))
+                .ToList())
+            .ToList();
+        rows.Add([InlineKeyboardButton.WithCallbackData("◀️ Назад", $"{CallbackPrefixes.ScheduleKind}{actionKind}")]);
+        return new(rows);
+    }
 
     public static InlineKeyboardMarkup GetSchedulePreviewKeyboard() =>
         new(

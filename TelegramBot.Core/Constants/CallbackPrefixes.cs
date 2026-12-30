@@ -109,10 +109,10 @@ public static class CallbackPrefixes
     /// <summary>Отмена заявки, подготовленной локальной утилитой.</summary>
     public const string CancelPendingRootPath = "CANCELROOTPATH:";
 
-    /// <summary>Питание компьютера: без аргумента — меню, с видом действия — подтверждение.</summary>
+    /// <summary>Питание компьютера: меню. Аргумент — вид действия у убранных кнопок; старые сообщения ведут в меню.</summary>
     public const string Power = "POWER:";
 
-    /// <summary>Выполнение подтверждённого действия. Аргумент — вид действия (<see cref="PowerActionKinds"/>).</summary>
+    /// <summary>Старые сообщения: подтверждение разового действия убрано, нажатие заново показывает меню.</summary>
     public const string PowerConfirm = "POWERGO:";
 
     /// <summary>Отмена перезагрузки или выключения, пока идёт countdown.</summary>
@@ -135,4 +135,7 @@ public static class CallbackPrefixes
 
     /// <summary>Порог бездействия для расписаний: следующий из вариантов.</summary>
     public const string ScheduleIdle = "SCHEDIDLE:";
+
+    /// <summary>Разовое расписание: выбор фиксированного интервала. Аргумент — «действие:минуты».</summary>
+    public const string ScheduleInterval = "SCHEDINT:";
 }

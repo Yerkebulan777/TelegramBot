@@ -9,8 +9,9 @@ using TelegramBot.Server.Services.Infrastructure.Telegram;
 namespace TelegramBot.Server.Services.Application.Handlers;
 
 /// <summary>
-/// «Расписание»: список → действие → вид → ввод текстом → предпросмотр → создание. Только администратор.
-/// Ввод текстом принимает <c>SlashCommandService</c> и передаёт сюда (<see cref="HandleInputAsync"/>).
+/// «Расписание»: список → действие → вид → ввод текстом (дни недели) или кнопка интервала → предпросмотр
+/// → создание. Только администратор. Текст дней недели принимает <c>SlashCommandService</c> и передаёт
+/// сюда (<see cref="HandleInputAsync"/>).
 /// </summary>
 public sealed class ScheduleHandler(
     ScheduleDataService scheduleDataService,
@@ -26,6 +27,7 @@ public sealed class ScheduleHandler(
         CallbackPrefixes.Schedule,
         CallbackPrefixes.ScheduleAdd,
         CallbackPrefixes.ScheduleKind,
+        CallbackPrefixes.ScheduleInterval,
         CallbackPrefixes.ScheduleDelete,
         CallbackPrefixes.ScheduleCreate,
         CallbackPrefixes.ScheduleIdle
@@ -38,6 +40,12 @@ public sealed class ScheduleHandler(
             Logger.LogWarning("Schedule rejected: user={UserId}, reason=not_admin", context.UserId);
             await outputService.AnswerCallbackAsync(context, AdminOnly);
             return;
+        }
+
+        // Навигация по /schedule сбрасывает черновик: ждать ввода может только ветка «По дням недели», она ставит его заново.
+        if (context.ParsedCallback.Prefix is CallbackPrefixes.ScheduleAdd or CallbackPrefixes.ScheduleKind or CallbackPrefixes.ScheduleInterval)
+        {
+            context.Session.ScheduleDraft = null;
         }
 
         switch (context.ParsedCallback.Prefix)
@@ -55,6 +63,10 @@ public sealed class ScheduleHandler(
 
             case CallbackPrefixes.ScheduleKind:
                 await HandleKindAsync(context, cancellationToken);
+                break;
+
+            case CallbackPrefixes.ScheduleInterval:
+                await ChooseIntervalAsync(context, cancellationToken);
                 break;
 
             case CallbackPrefixes.ScheduleDelete:
@@ -104,10 +116,11 @@ public sealed class ScheduleHandler(
             session);
     }
 
-    /// <summary>Ответ администратора на запрос параметров. Ошибка оставляет черновик ждущим новый ввод.</summary>
+    /// <summary>Ответ администратора на запрос дней недели. Ошибка оставляет черновик ждущим новый ввод.</summary>
     public async Task HandleInputAsync(string text, long userId, UserSession session, CancellationToken cancellationToken = default)
     {
         var draft = session.ScheduleDraft;
+        // Ждут ввода только черновики «по дням недели»: у разовых интервал уже выбран кнопкой.
         if (draft is not { IsAwaitingInput: true })
         {
             return;
@@ -121,28 +134,13 @@ public sealed class ScheduleHandler(
             return;
         }
 
-        ScheduleDraft parsed;
-        if (draft.Kind == ScheduleKinds.Weekly)
+        if (!ScheduleInputParser.TryParseWeekly(text, out var days, out var time, out var error))
         {
-            if (!ScheduleInputParser.TryParseWeekly(text, out var days, out var time, out var error))
-            {
-                await SendWarningAsync(userId, session, $"⚠️ {error}", cancellationToken);
-                return;
-            }
-
-            parsed = draft with { DaysOfWeek = days, LocalDueTime = time };
-        }
-        else
-        {
-            if (!ScheduleInputParser.TryParseInterval(text, out var interval, out var error))
-            {
-                await SendWarningAsync(userId, session, $"⚠️ {error}", cancellationToken);
-                return;
-            }
-
-            parsed = draft with { Interval = interval };
+            await SendWarningAsync(userId, session, $"⚠️ {error}", cancellationToken);
+            return;
         }
 
+        var parsed = draft with { DaysOfWeek = days, LocalDueTime = time };
         session.ScheduleDraft = parsed;
         Logger.LogInformation("Schedule preview: user={UserId}, kind={Kind}, action={ActionKind}",
             userId, parsed.Kind, parsed.ActionKind);
@@ -190,19 +188,55 @@ public sealed class ScheduleHandler(
     private async Task BeginInputAsync(
         CallbackContext context, string actionKind, string kind, CancellationToken cancellationToken)
     {
-        context.Session.ScheduleDraft = new ScheduleDraft(actionKind, kind);
-        var weekly = kind == ScheduleKinds.Weekly;
-        var prompt = weekly
-            ? "Отправьте дни недели и время одним сообщением.\nНапример: пн вт ср чт пт 22:00, пн-пт 22:00 или каждый день 23:00."
-            : "Отправьте интервал.\nНапример: 30м, 2ч, 1д 12ч или через 2 часа и 30 минут (от 1 минуты до 30 дней).";
+        await outputService.AnswerCallbackAsync(context, "");
+        if (kind == ScheduleKinds.Weekly)
+        {
+            context.Session.ScheduleDraft = new ScheduleDraft(actionKind, kind);
+            await outputService.EditMessageTextWithKeyboardAsync(
+                context.UserId, context.MessageId,
+                $"📅 {ScheduleFormatter.DescribeAction(actionKind)}: по дням недели.",
+                InlineKeyboardMarkup.Empty());
+            _ = await messageTrackingService.TrackAsync(
+                outputService.SendForceReplyAsync(
+                    context.UserId,
+                    "Отправьте дни недели и время одним сообщением.\n" +
+                    "Например: пн вт ср чт пт 22:00, пн-пт 22:00 или каждый день 23:00.",
+                    cancellationToken),
+                context.Session);
+            return;
+        }
 
+        // Интервал выбирается кнопкой ниже; черновик появится в ChooseIntervalAsync — ввод текстом не ждём.
+        await outputService.EditMessageTextWithKeyboardAsync(
+            context.UserId, context.MessageId,
+            $"📅 {ScheduleFormatter.DescribeAction(actionKind)}: через какой интервал?",
+            KeyboardBuilder.GetScheduleIntervalKeyboard(actionKind));
+    }
+
+    /// <summary>Выбран фиксированный интервал: черновик заполняется сразу, дальше — предпросмотр.</summary>
+    private async Task ChooseIntervalAsync(CallbackContext context, CancellationToken cancellationToken)
+    {
+        var parts = context.ParsedCallback.Argument.Split(':');
+        var actionKind = parts[0];
+        if (!PowerActionKinds.IsPowerAction(actionKind)
+            || parts.Length != 2
+            || !int.TryParse(parts[1], out var minutes)
+            || !ScheduleRules.IntervalChoicesMinutes.Contains(minutes))
+        {
+            LogInvalidInput("schedule interval", context.ParsedCallback.Argument, context.Username, context.UserId);
+            await outputService.AnswerCallbackAsync(context, "⚠️ Неизвестный интервал.");
+            return;
+        }
+
+        var draft = new ScheduleDraft(actionKind, ScheduleKinds.Once, Interval: TimeSpan.FromMinutes(minutes));
+        context.Session.ScheduleDraft = draft;
+        Logger.LogInformation("Schedule preview: user={UserId}, kind={Kind}, action={ActionKind}",
+            context.UserId, draft.Kind, draft.ActionKind);
         await outputService.AnswerCallbackAsync(context, "");
         await outputService.EditMessageTextWithKeyboardAsync(
             context.UserId, context.MessageId,
-            $"📅 {ScheduleFormatter.DescribeAction(actionKind)}: {(weekly ? "по дням недели" : "через интервал")}.",
-            InlineKeyboardMarkup.Empty());
-        _ = await messageTrackingService.TrackAsync(
-            outputService.SendForceReplyAsync(context.UserId, prompt, cancellationToken), context.Session);
+            BuildPreviewText(draft, await scheduleDataService.GetIdleThresholdAsync(cancellationToken)),
+            KeyboardBuilder.GetSchedulePreviewKeyboard());
     }
 
     private async Task CreateFromDraftAsync(CallbackContext context, CancellationToken cancellationToken)
@@ -210,8 +244,10 @@ public sealed class ScheduleHandler(
         var draft = context.Session.ScheduleDraft;
         if (draft is null || draft.IsAwaitingInput)
         {
+            // Кнопка на старом сообщении (черновик потерян после рестарта): вместо мёртвой клавиатуры — актуальный список.
             Logger.LogWarning("Schedule create rejected: user={UserId}, reason=no_draft", context.UserId);
             await outputService.AnswerCallbackAsync(context, "⚠️ Черновик не найден. Начните заново: /schedule");
+            await ShowListAsync(context.UserId, context.Session, cancellationToken, context.MessageId);
             return;
         }
 

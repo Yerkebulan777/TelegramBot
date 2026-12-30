@@ -27,8 +27,6 @@ public static partial class ScheduleInputParser
     // «день» имеет смысл только после «каждый»; отдельно дней не задаёт.
     private static readonly string[] IgnoredWords = ["день", "дня", "дни"];
 
-    private const string IntervalExample = "Примеры: 30м, 2ч, 1д 12ч.";
-
     /// <summary>
     /// «пн вт ср чт пт 22:00», «пн-пт 22:00», «каждый день 23:00». Число без минут — часы.
     /// </summary>
@@ -109,64 +107,6 @@ public static partial class ScheduleInputParser
         }
 
         daysOfWeek = days;
-        return true;
-    }
-
-    /// <summary>«30м», «2ч», «1д 12ч», «через 2 часа и 30 минут» — от 1 минуты до 30 дней.</summary>
-    public static bool TryParseInterval(string? text, out TimeSpan interval, out string error)
-    {
-        interval = default;
-        error = string.Empty;
-
-        var normalized = (text ?? string.Empty).Trim().ToLowerInvariant();
-        const string prefix = "через ";
-        if (normalized.StartsWith(prefix, StringComparison.Ordinal))
-        {
-            normalized = normalized[prefix.Length..];
-        }
-
-        if (normalized.Length == 0)
-        {
-            error = $"Введите интервал. {IntervalExample}";
-            return false;
-        }
-
-        var total = TimeSpan.Zero;
-        var matches = IntervalToken().Matches(normalized);
-        foreach (Match match in matches)
-        {
-            var value = long.Parse(match.Groups["n"].Value, CultureInfo.InvariantCulture);
-            if (value > 1_000_000)
-            {
-                error = "Интервал — от 1 минуты до 30 дней.";
-                return false;
-            }
-
-            total += match.Groups["u"].Value[0] switch
-            {
-                'м' or 'm' => TimeSpan.FromMinutes(value),
-                'ч' or 'h' => TimeSpan.FromHours(value),
-                _ => TimeSpan.FromDays(value)
-            };
-        }
-
-        // Весь текст должен состоять из «число + единица» и союза «и»: иначе «два часа» прочиталось бы как дни.
-        var rest = IntervalToken()
-            .Replace(normalized.Replace(" и ", " ", StringComparison.Ordinal), string.Empty)
-            .Trim();
-        if (matches.Count == 0 || rest.Length > 0)
-        {
-            error = $"Не понял «{Shorten(text)}». {IntervalExample}";
-            return false;
-        }
-
-        if (total < TimeSpan.FromMinutes(1) || total > TimeSpan.FromDays(30))
-        {
-            error = "Интервал — от 1 минуты до 30 дней.";
-            return false;
-        }
-
-        interval = total;
         return true;
     }
 
@@ -252,12 +192,6 @@ public static partial class ScheduleInputParser
         return false;
     }
 
-    private static string Shorten(string? text) =>
-        string.IsNullOrWhiteSpace(text) ? string.Empty : TextTruncator.Truncate(text.Trim(), 40, "…");
-
     [GeneratedRegex(@"^(?<h>\d{1,2})(?::(?<m>\d{2}))?$")]
     private static partial Regex TimeToken();
-
-    [GeneratedRegex(@"(?<n>\d+)\s*(?<u>мин[а-я]*|час[а-я]*|hour[s]?|д(?:ень|н[а-я]*)?|day[s]?|м|ч|h|d)")]
-    private static partial Regex IntervalToken();
 }

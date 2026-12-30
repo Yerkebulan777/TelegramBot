@@ -8,7 +8,7 @@ using TelegramBot.Server.Services.Infrastructure.Telegram;
 
 namespace TelegramBot.Server.Services.Application.Handlers;
 
-/// <summary>«Питание компьютера»: меню → подтверждение → действие в <c>PowerActions</c>. Только администратор.</summary>
+/// <summary>«Питание компьютера»: меню (процессы, вход в расписание) и отмена отсчёта. Только администратор.</summary>
 public sealed class PowerHandler(
     TelegramOutputService outputService,
     RootPathProvider rootPathProvider,
@@ -18,7 +18,6 @@ public sealed class PowerHandler(
     ILogger<PowerHandler> logger) : CallbackHandlerBase(logger)
 {
     private const string AdminOnly = "⚠️ Питание компьютера — только администратор.";
-    private static readonly TimeSpan ConfirmLifetime = TimeSpan.FromMinutes(5);
 
     public override HashSet<string> SupportedPrefixes { get; } =
     [
@@ -36,30 +35,19 @@ public sealed class PowerHandler(
             return;
         }
 
-        switch (context.ParsedCallback.Prefix)
+        if (context.ParsedCallback.Prefix == CallbackPrefixes.PowerAbort)
         {
-            case CallbackPrefixes.Power when context.ParsedCallback.Argument.Length == 0:
-                await outputService.AnswerCallbackAsync(context, "");
-                await ShowMenuAsync(context.UserId, context.Session, cancellationToken);
-                break;
-
-            case CallbackPrefixes.Power:
-                await ShowConfirmAsync(context);
-                break;
-
-            case CallbackPrefixes.PowerConfirm:
-                await ExecuteAsync(context, cancellationToken);
-                break;
-
-            default:
-                await AbortAsync(context, cancellationToken);
-                break;
+            await AbortAsync(context, cancellationToken);
+            return;
         }
+
+        // Кнопок действия больше нет; нажатие по ним на старых сообщениях заново показывает меню.
+        await outputService.AnswerCallbackAsync(context, "");
+        await ShowMenuAsync(context.UserId, context.Session, cancellationToken);
     }
 
-    /// <summary>Меню питания: новым сообщением (команда /power, кнопка в /help) или правкой текущего.</summary>
-    public async Task ShowMenuAsync(
-        long userId, UserSession session, CancellationToken cancellationToken = default, int? editMessageId = null)
+    /// <summary>Меню питания: новым сообщением (команда /power, кнопка в /help, старая кнопка действия).</summary>
+    public async Task ShowMenuAsync(long userId, UserSession session, CancellationToken cancellationToken = default)
     {
         if (!await rootPathProvider.IsAdministratorAsync(userId, cancellationToken))
         {
@@ -68,7 +56,6 @@ public sealed class PowerHandler(
             return;
         }
 
-        session.PowerConfirmIssuedAtUtc = null;
         var countdown = await powerActionDataService.GetAbortableAsync(cancellationToken);
         var running = await commandDataService.GetProcessingLeasesAsync();
         var text = new StringBuilder("⏻ Питание компьютера Worker\n\n");
@@ -88,72 +75,10 @@ public sealed class PowerHandler(
         text.Append("После выключения бот недоступен, пока компьютер не включат.");
         var keyboard = KeyboardBuilder.GetPowerKeyboard(countdown is not null, countdown?.Kind);
 
-        if (editMessageId is { } messageId)
-        {
-            await outputService.EditMessageTextWithKeyboardAsync(userId, messageId, text.ToString(), keyboard);
-            return;
-        }
-
         await outputService.ClearChatHistoryAsync(userId, session, cancellationToken);
         _ = await messageTrackingService.TrackAsync(
             outputService.SendMessageWithKeyboardAsync(userId, text.ToString(), keyboard, cancellationToken),
             session);
-    }
-
-    private async Task ShowConfirmAsync(CallbackContext context)
-    {
-        var kind = context.ParsedCallback.Argument;
-        if (!PowerActionKinds.IsPowerAction(kind))
-        {
-            LogInvalidInput("power action", kind, context.Username, context.UserId);
-            await outputService.AnswerCallbackAsync(context, "⚠️ Неизвестное действие.");
-            return;
-        }
-
-        context.Session.PowerConfirmIssuedAtUtc = DateTime.UtcNow;
-        var text = new StringBuilder()
-            .AppendLine($"{ScheduleFormatter.ActionIcon(kind)} {ScheduleFormatter.ActionCommand(kind)} компьютер Worker?")
-            .AppendLine()
-            .AppendLine($"Запущенные процессы будут прерваны и запущены заново. На отмену будет {PowerActionRules.CountdownSeconds} секунд.")
-            .Append($"⚠️ Кнопка действует {ConfirmLifetime.TotalMinutes:0} минут.");
-
-        await outputService.AnswerCallbackAsync(context, "");
-        await outputService.EditMessageTextWithKeyboardAsync(
-            context.UserId, context.MessageId, text.ToString(), KeyboardBuilder.GetPowerConfirmKeyboard(kind));
-    }
-
-    private async Task ExecuteAsync(CallbackContext context, CancellationToken cancellationToken)
-    {
-        var kind = context.ParsedCallback.Argument;
-        if (!PowerActionKinds.IsPowerAction(kind))
-        {
-            LogInvalidInput("power action", kind, context.Username, context.UserId);
-            await outputService.AnswerCallbackAsync(context, "⚠️ Неизвестное действие.");
-            return;
-        }
-
-        var issuedAt = context.Session.PowerConfirmIssuedAtUtc;
-        if (issuedAt is null || DateTime.UtcNow - issuedAt > ConfirmLifetime)
-        {
-            Logger.LogWarning("Power rejected: user={UserId}, reason=stale_confirm, kind={Kind}", context.UserId, kind);
-            await outputService.AnswerCallbackAsync(context, "⚠️ Истёк срок подтверждения (5 минут), это нажатие ничего не сделало.");
-            await ShowMenuAsync(context.UserId, context.Session, cancellationToken, context.MessageId);
-            return;
-        }
-
-        // Кнопка одноразовая: повторный клик по тому же сообщению не ставит второе действие.
-        context.Session.PowerConfirmIssuedAtUtc = null;
-        var actionId = await CreateAsync(context, kind, cancellationToken);
-        if (actionId is null)
-        {
-            return;
-        }
-
-        Logger.LogInformation("Power requested: id={ActionId}, kind={Kind}, user={UserId}", actionId, kind, context.UserId);
-        await outputService.AnswerCallbackAsync(context, "");
-        await outputService.EditMessageTextWithKeyboardAsync(
-            context.UserId, context.MessageId, "⏳ Команда передана Worker. Итог придёт следующим сообщением.",
-            InlineKeyboardMarkup.Empty());
     }
 
     private async Task AbortAsync(CallbackContext context, CancellationToken cancellationToken)
@@ -163,7 +88,7 @@ public sealed class PowerHandler(
         {
             await outputService.AnswerCallbackAsync(context, "Время на отмену вышло");
             await outputService.EditMessageTextWithKeyboardAsync(
-                context.UserId, context.MessageId, "ℹ️ Время на отмену вышло: перезагрузка уже идёт или завершена.",
+                context.UserId, context.MessageId, "ℹ️ Время на отмену вышло: действие уже выполняется или завершено.",
                 InlineKeyboardMarkup.Empty());
             return;
         }
@@ -211,5 +136,4 @@ public sealed class PowerHandler(
         _ = await messageTrackingService.TrackAsync(
             outputService.SendMessageAsync(userId, message, cancellationToken), session, TrackedMessageKinds.Temporary);
     }
-
 }

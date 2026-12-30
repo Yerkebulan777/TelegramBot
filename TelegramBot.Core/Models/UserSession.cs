@@ -46,9 +46,6 @@ public sealed class UserSession
     /// <summary>Когда показан предпросмотр очистки: кнопка удаления живёт 5 минут от этого момента.</summary>
     public DateTime? CleanupPreviewIssuedAtUtc { get; set; }
 
-    /// <summary>Когда показано подтверждение питания: кнопка действия живёт 5 минут от этого момента.</summary>
-    public DateTime? PowerConfirmIssuedAtUtc { get; set; }
-
     /// <summary>Черновик расписания /schedule; null — ввод текста не ждём.</summary>
     public ScheduleDraft? ScheduleDraft { get; set; }
 
@@ -78,7 +75,6 @@ public sealed class UserSession
         AwaitingRootPath = false;
         CanCleanup = false;
         CleanupPreviewIssuedAtUtc = null;
-        PowerConfirmIssuedAtUtc = null;
         ScheduleDraft = null;
         Ask.End();
     }

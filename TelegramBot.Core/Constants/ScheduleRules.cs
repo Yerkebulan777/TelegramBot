@@ -15,6 +15,9 @@ public static class ScheduleRules
     /// <summary>Варианты кнопки «Без действий» в /schedule, в минутах.</summary>
     public static readonly int[] IdleChoicesMinutes = [1, 5, 10, 15, 30, 60];
 
+    /// <summary>Фиксированные интервалы разового расписания («через …») в /schedule, в минутах.</summary>
+    public static readonly int[] IntervalChoicesMinutes = [5, 10, 15, 30, 60, 120, 180, 300];
+
     /// <summary>
     /// В назначенное время за компьютером работают — задание переносится на этот интервал,
     /// максимум <see cref="MaxPostpones"/> раз; срабатывает при первой проверке с подтверждённым бездействием.

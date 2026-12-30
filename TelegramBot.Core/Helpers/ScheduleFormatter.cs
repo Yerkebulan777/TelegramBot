@@ -40,9 +40,6 @@ public static class ScheduleFormatter
     public static string DescribeAction(string actionKind) =>
         actionKind == PowerActionKinds.Reboot ? "перезагрузка" : "выключение";
 
-    public static string ActionCommand(string actionKind) =>
-        actionKind == PowerActionKinds.Reboot ? "Перезагрузить" : "Выключить";
-
     public static string ActionIcon(string actionKind) =>
         actionKind == PowerActionKinds.Reboot ? "🔄" : "⏻";
 
