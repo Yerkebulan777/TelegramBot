@@ -99,8 +99,11 @@ public static class CompletionMessageFormatter
         _ = summary.Append(Encode(commandText)).Append('\n').Append(Encode(project));
 
         // Полный путь в <code>: в Telegram на телефоне тап копирует, на десктопе клик копирует для вставки в проводник.
+        // Для CLASH показываем только X_BIM, без папок промежуточных выгрузок NWC.
+        var hasClash = commandSeen.Contains(CommandCodes.Clash);
         var folders = session.Commands
             .Where(command => string.Equals(command.Status, Statuses.Done, StringComparison.Ordinal)
+                && (!hasClash || command.CommandText == CommandCodes.Clash)
                 && !string.IsNullOrWhiteSpace(command.ExportFolder))
             .Select(ExportFolderForDisplay)
             .Distinct(StringComparer.OrdinalIgnoreCase)
