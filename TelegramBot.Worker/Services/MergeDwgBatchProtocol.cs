@@ -80,18 +80,18 @@ public static class MergeDwgBatchProtocol
     /// <summary>Читает ответ плагина с тем же retry/FileShare, что у ResultFile.</summary>
     public static async Task<StatusRead> ReadStatusAsync(string statusPath, CancellationToken cancellationToken)
     {
-        var read = ReadStatusOnce(statusPath);
+        var read = await ReadStatusOnceAsync(statusPath, cancellationToken);
         for (var attempt = 0;
              read.Kind == StatusReadKind.TransientIo && await PluginOutputFileRead.ShouldRetryAsync(attempt, cancellationToken);
              attempt++)
         {
-            read = ReadStatusOnce(statusPath);
+            read = await ReadStatusOnceAsync(statusPath, cancellationToken);
         }
 
         return read;
     }
 
-    private static StatusRead ReadStatusOnce(string statusPath)
+    private static async Task<StatusRead> ReadStatusOnceAsync(string statusPath, CancellationToken cancellationToken)
     {
         if (!File.Exists(statusPath))
         {
@@ -100,13 +100,13 @@ public static class MergeDwgBatchProtocol
 
         try
         {
-            using var stream = PluginOutputFileRead.Open(statusPath);
+            await using var stream = PluginOutputFileRead.Open(statusPath);
             if (stream.Length > MaxStatusBytes)
             {
                 return new(StatusReadKind.InvalidJson, null, "MERGEDWG status file is too large");
             }
 
-            var status = JsonSerializer.Deserialize<MergeDwgBatchStatus>(stream, StatusJsonOptions);
+            var status = await JsonSerializer.DeserializeAsync<MergeDwgBatchStatus>(stream, StatusJsonOptions, cancellationToken);
 
             return status is null
                 ? new(StatusReadKind.InvalidJson, null, "MERGEDWG status file is empty")

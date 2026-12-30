@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Xml.Linq;
@@ -18,7 +19,7 @@ public sealed class AutoCadPathResolver(ILogger<AutoCadPathResolver> logger)
 
     // FileVersion и ProductVersion расходятся (в AutoCAD 2019 — 29.0 против 23.0), поэтому год
     // определяется по ProductVersion.
-    private static readonly IReadOnlyDictionary<string, int> ProductSeriesToYear =
+    private static readonly FrozenDictionary<string, int> ProductSeriesToYear =
         new Dictionary<string, int>(StringComparer.Ordinal)
         {
             ["23.0"] = 2019,
@@ -30,7 +31,7 @@ public sealed class AutoCadPathResolver(ILogger<AutoCadPathResolver> logger)
             ["25.0"] = 2025,
             ["25.1"] = 2026,
             ["26.0"] = 2027,
-        };
+        }.ToFrozenDictionary(StringComparer.Ordinal);
 
     private static readonly string[] RequiredPluginAssemblies =
     [

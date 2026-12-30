@@ -1,3 +1,4 @@
+using System.Buffers;
 using Microsoft.Extensions.Options;
 using System.Text;
 using System.Xml;
@@ -16,6 +17,7 @@ public sealed class CommandTaskFileStore(
     private readonly string _taskDirectory = fileSystemOptions.Value.GetEffectiveTaskDirectory();
     private static readonly XmlSerializer TaskFileSerializer = new(typeof(TaskFile));
     private static readonly XmlSerializerNamespaces EmptyXmlNamespaces = new([XmlQualifiedName.Empty]);
+    private static readonly SearchValues<char> InvalidFileNameChars = SearchValues.Create(Path.GetInvalidFileNameChars());
 
     public (string ResultFilePath, string TaskFilePath) GetPaths(int commandId, string filePath)
     {
@@ -209,13 +211,18 @@ public sealed class CommandTaskFileStore(
             return "unknown";
         }
 
-        // string.ReplaceAny в этом TFM нет (только Span-вариант) — остаётся цикл по запрещённым символам.
-        foreach (var invalidChar in Path.GetInvalidFileNameChars())
+        if (name.AsSpan().IndexOfAny(InvalidFileNameChars) < 0)
         {
-            name = name.Replace(invalidChar, '_');
+            return name;
         }
 
-        return name;
+        return string.Create(name.Length, name, static (span, source) =>
+        {
+            for (var i = 0; i < source.Length; i++)
+            {
+                span[i] = InvalidFileNameChars.Contains(source[i]) ? '_' : source[i];
+            }
+        });
     }
 
     private void TryDeleteInvalidTemporaryFile(string tmpPath)

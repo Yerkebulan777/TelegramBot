@@ -25,6 +25,11 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
 
     private const string _dialogWindowClass = "#32770";
     private static readonly TimeSpan CloseVerificationDelay = TimeSpan.FromMilliseconds(500);
+    private static readonly string[] ChangesNotSavedButtons = ["Do not save the project", "Don't Save", "No guardar el proyecto", "Не сохранять проект", "Не сохранять"];
+    private static readonly string[] SaveFileButtons = ["No", "Нет"];
+    private static readonly string[] CloseWithoutSavingButtons = ["Relinquish all elements and worksets", "Relinquish elements and worksets", "Освободить все элементы и рабочие наборы"];
+    private static readonly string[] LocalChangesButtons = ["Close the local file", "Закрыть локальный файл"];
+    private static readonly string[] CloseOrOkButtons = ["Close", "OK", "Закрыть", "ОК"];
 
     /// <summary>
     /// Проверяет и закрывает диалоговые окна tracked-команды.
@@ -177,16 +182,11 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
     {
         string[]? buttons = title switch
         {
-            var t when ContainsAny(t, "Changes Not Saved", "Cambios no guardados")
-                => ["Do not save the project", "Don't Save", "No guardar el proyecto", "Не сохранять проект", "Не сохранять"],
-            var t when ContainsAny(t, "Save File")
-                => ["No", "Нет"],
-            var t when ContainsAny(t, "Close Project Without Saving", "Editable Elements")
-                => ["Relinquish all elements and worksets", "Relinquish elements and worksets", "Освободить все элементы и рабочие наборы"],
-            var t when ContainsAny(t, "Local Changes Not Synchronized with Central")
-                => ["Close the local file", "Закрыть локальный файл"],
-            var t when ContainsAny(t, "Elements Lost on Import", "Navisworks NWC Exporter")
-                => ["Close", "OK", "Закрыть", "ОК"],
+            var t when ContainsAny(t, "Changes Not Saved", "Cambios no guardados") => ChangesNotSavedButtons,
+            var t when ContainsAny(t, "Save File") => SaveFileButtons,
+            var t when ContainsAny(t, "Close Project Without Saving", "Editable Elements") => CloseWithoutSavingButtons,
+            var t when ContainsAny(t, "Local Changes Not Synchronized with Central") => LocalChangesButtons,
+            var t when ContainsAny(t, "Elements Lost on Import", "Navisworks NWC Exporter") => CloseOrOkButtons,
             _ => null
         };
 
@@ -218,17 +218,30 @@ public sealed class DialogDismisser(ILogger<DialogDismisser> logger, IOptions<Di
             return null;
         }
 
+        var enabledButtons = new List<(IntPtr Handle, string CleanText)>(buttons.Count);
+        foreach (var button in buttons)
+        {
+            if (User32.IsWindowEnabledSafe(button))
+            {
+                enabledButtons.Add((button, WindowUtil.GetWindowTitle(button).Replace("&", "").Trim()));
+            }
+        }
+
+        if (enabledButtons.Count == 0)
+        {
+            return null;
+        }
+
         foreach (var name in buttonTexts)
         {
-            foreach (var button in buttons)
+            foreach (var (button, cleanText) in enabledButtons)
             {
-                if (!User32.IsWindowEnabledSafe(button))
+                if (!string.Equals(cleanText, name, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
 
-                var cleanText = WindowUtil.GetWindowTitle(button).Replace("&", "").Trim();
-                if (!string.Equals(cleanText, name, StringComparison.OrdinalIgnoreCase))
+                if (!User32.IsWindowEnabledSafe(button))
                 {
                     continue;
                 }

@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using TelegramBot.Core.Models;
 using TelegramBot.Server.Services.Application.Handlers;
 
@@ -9,10 +10,10 @@ namespace TelegramBot.Server.Services.Application;
 /// </summary>
 public sealed class CallbackDispatcher(IEnumerable<CallbackHandlerBase> handlers, ILogger<CallbackDispatcher> logger)
 {
-    private readonly Dictionary<string, CallbackHandlerBase> _handlerMap =
+    private readonly FrozenDictionary<string, CallbackHandlerBase> _handlerMap =
         handlers
             .SelectMany(handler => handler.SupportedPrefixes.Select(prefix => (prefix, handler)))
-            .ToDictionary(item => item.prefix, item => item.handler);
+            .ToFrozenDictionary(item => item.prefix, item => item.handler);
 
     /// <summary>
     /// Отправляет callback соответствующему хендлеру.

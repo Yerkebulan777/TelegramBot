@@ -26,22 +26,32 @@ public static class FileNameGrouping
 
         // Уровней не больше, чем частей в имени: при большем числе частей ключ уже не меняется.
         var maxParts = files.Max(static file => file.Parts.Length);
-        // Уровни материализованы: иначе второй FirstOrDefault пересчитал бы те же уровни заново.
-        var levels = Enumerable.Range(1, maxParts).Select(parts => GroupsAt(files, parts)).ToArray();
+        List<IGrouping<string, string>>? singleGroup = null;
+        for (var parts = 1; parts <= maxParts; parts++)
+        {
+            var groups = GroupsAt(files, parts);
+            if (groups.Count > 1)
+            {
+                return groups;
+            }
 
-        return levels.FirstOrDefault(static groups => groups.Count > 1)
-            ?? levels.FirstOrDefault(static groups => groups.Count == 1)
-            ?? [];
+            if (groups.Count == 1)
+            {
+                singleGroup ??= groups;
+            }
+        }
+
+        return singleGroup ?? [];
     }
 
     private static List<IGrouping<string, string>> GroupsAt((string Path, string[] Parts)[] files, int parts) =>
         [.. files
             // Регистр не различается, как и в токене кнопки: иначе две группы получили бы один токен.
             .GroupBy(
-                file => string.Join('_', file.Parts.Take(parts)),
+                file => string.Join('_', file.Parts, 0, Math.Min(parts, file.Parts.Length)),
                 file => file.Path,
                 StringComparer.OrdinalIgnoreCase)
-            .Where(group => group.Count() > 1 && group.Count() < files.Length)
+            .Where(group => group.Count() is var count && count > 1 && count < files.Length)
             .OrderBy(static group => group.Key, StringComparer.OrdinalIgnoreCase)];
 
     /// <summary>Части имени файла между <c>_</c>, <c>-</c> и пробелом.</summary>

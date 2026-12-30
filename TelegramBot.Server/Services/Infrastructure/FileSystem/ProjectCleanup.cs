@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Security.Cryptography;
@@ -25,12 +26,15 @@ public static partial class ProjectCleanup
     private const string NwcFolder = "05_NWC";
 
     /// <summary>Эти папки раздела удаляются целиком.</summary>
-    private static readonly string[] _wholeFolders = ["07_IFC", "08_DATA"];
+    private static readonly FrozenSet<string> _wholeFolders =
+        new[] { "07_IFC", "08_DATA" }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
-    private static readonly string[] _windowsServiceNames = ["Thumbs.db", "desktop.ini", ".DS_Store"];
+    private static readonly FrozenSet<string> _windowsServiceNames =
+        new[] { "Thumbs.db", "desktop.ini", ".DS_Store" }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Из папки с такой частью имени удаляются только служебные файлы, на любом уровне.</summary>
-    private static readonly string[] _protectedNameParts = ["РАСЧЕТ", "РАСЧЁТ", "ДУП", "Корректировк"];
+    private static readonly SearchValues<string> _protectedNameParts =
+        SearchValues.Create(["РАСЧЕТ", "РАСЧЁТ", "ДУП", "Корректировк"], StringComparison.OrdinalIgnoreCase);
 
     private static readonly EnumerationOptions _skipDenied = new() { AttributesToSkip = FileAttributes.ReparsePoint };
 
@@ -100,18 +104,14 @@ public static partial class ProjectCleanup
             var hasDated = false;
 
             // Один обход на все правила: на сетевой папке каждый листинг — отдельный запрос.
-            foreach (var file in Walk(section, _skipDenied, _ => false))
+            foreach (var (file, top, isProtected) in WalkEntries(section, _skipDenied, trackProtection: true))
             {
-                var folders = Path.GetRelativePath(section.FullName, file.FullName)
-                    .Split(Path.DirectorySeparatorChar)[..^1];
-                var top = folders.FirstOrDefault() ?? "";
-                var isProtected = folders.Any(IsProtected);
                 var isDated = !isProtected
                     && _datedFolders.TryGetValue(top, out var extension) && HasExtension(file, extension);
                 hasDated |= isDated;
 
                 if (IsServiceFile(file)
-                    || (!isProtected && _wholeFolders.Contains(top, StringComparer.OrdinalIgnoreCase))
+                    || (!isProtected && _wholeFolders.Contains(top))
                     || (isDated && file.LastWriteTimeUtc < cutoff)
                     || (!isProtected && IsOldNwc(file, nwcDate)))
                 {
@@ -146,7 +146,7 @@ public static partial class ProjectCleanup
     public static string Fingerprint(CleanupPlan plan)
     {
         var lines = plan.Files
-            .Where(file => !_windowsServiceNames.Contains(file.Name, StringComparer.OrdinalIgnoreCase))
+            .Where(file => !_windowsServiceNames.Contains(file.Name))
             .Select(file => $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}")
             .Order(StringComparer.Ordinal);
 
@@ -312,7 +312,7 @@ public static partial class ProjectCleanup
     /// <summary>Служебный мусор Windows и *.bat — удаляется без проверки даты.</summary>
     private static bool IsServiceFile(FileInfo file) =>
         HasExtension(file, ".bat")
-        || _windowsServiceNames.Contains(file.Name, StringComparer.OrdinalIgnoreCase)
+        || _windowsServiceNames.Contains(file.Name)
         // Модель с ошибочно выставленным системным атрибутом — не мусор.
         || (file.Attributes.HasFlag(FileAttributes.System) && !HasExtension(file, ".rvt"));
 
@@ -343,39 +343,47 @@ public static partial class ProjectCleanup
     private static bool IsProtected(string folderName) =>
         IsIgnored(folderName)
         || ReplyFolderName().IsMatch(folderName)
-        || _protectedNameParts.Any(part => folderName.Contains(part, StringComparison.OrdinalIgnoreCase));
+        || folderName.AsSpan().IndexOfAny(_protectedNameParts) >= 0;
 
     /// <summary>Для *.nwc запаса в 9 месяцев нет.</summary>
     private static bool IsOldNwc(FileInfo file, DateTime? date) =>
         HasExtension(file, ".nwc") && file.LastWriteTimeUtc < date;
 
-    private static IEnumerable<FileInfo> Walk(
-        DirectoryInfo directory, EnumerationOptions options, Func<string, bool> skipFolder)
+    private static IEnumerable<(FileInfo File, string TopFolder, bool IsProtected)> WalkEntries(
+        DirectoryInfo root, EnumerationOptions options, Func<string, bool>? skipFolder = null, bool trackProtection = false)
     {
-        if (!directory.Exists || directory.Attributes.HasFlag(FileAttributes.ReparsePoint))
-        {
-            yield break;
-        }
+        var stack = new Stack<(DirectoryInfo Dir, string TopFolder, bool IsProtected)>();
+        stack.Push((root, "", false));
 
-        // Один проход вместо двух: на сетевой папке каждый листинг — отдельный запрос.
-        var children = new List<DirectoryInfo>();
-        foreach (var entry in directory.EnumerateFileSystemInfos("*", options))
+        while (stack.Count > 0)
         {
-            if (entry is FileInfo file)
+            var (dir, topFolder, isProtected) = stack.Pop();
+            if (!dir.Exists || dir.Attributes.HasFlag(FileAttributes.ReparsePoint))
             {
-                yield return file;
+                continue;
             }
-            else if (entry is DirectoryInfo child && !skipFolder(child.Name))
-            {
-                children.Add(child);
-            }
-        }
 
-        foreach (var file in children.SelectMany(child => Walk(child, options, skipFolder)))
-        {
-            yield return file;
+            // Один проход вместо двух: на сетевой папке каждый листинг — отдельный запрос.
+            foreach (var entry in dir.EnumerateFileSystemInfos("*", options))
+            {
+                if (entry is FileInfo file)
+                {
+                    yield return (file, topFolder, isProtected);
+                }
+                else if (entry is DirectoryInfo child && skipFolder?.Invoke(child.Name) != true)
+                {
+                    stack.Push((
+                        child,
+                        topFolder.Length == 0 ? child.Name : topFolder,
+                        isProtected || (trackProtection && IsProtected(child.Name))));
+                }
+            }
         }
     }
+
+    private static IEnumerable<FileInfo> Walk(
+        DirectoryInfo directory, EnumerationOptions options, Func<string, bool> skipFolder) =>
+        WalkEntries(directory, options, skipFolder).Select(static entry => entry.File);
 
     private static void RemoveEmptyDirectories(DirectoryInfo directory)
     {

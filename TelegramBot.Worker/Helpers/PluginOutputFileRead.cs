@@ -9,7 +9,8 @@ internal static class PluginOutputFileRead
     public static readonly TimeSpan RetryDelay = TimeSpan.FromMilliseconds(200);
 
     public static FileStream Open(string path) =>
-        new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
+            bufferSize: 4096, options: FileOptions.Asynchronous | FileOptions.SequentialScan);
 
     public static async Task<bool> ShouldRetryAsync(int attempt, CancellationToken ct)
     {

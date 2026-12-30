@@ -19,7 +19,7 @@ public static partial class RevitFileDeduplicator
         var kept = new HashSet<string>();
 
         foreach (var path in files
-            .OrderBy(static path => Path.GetFileNameWithoutExtension(path).Length)
+            .OrderBy(static path => Path.GetFileNameWithoutExtension(path.AsSpan()).Length)
             .ThenBy(static path => path, StringComparer.Ordinal))
         {
             var name = Path.GetFileNameWithoutExtension(path);

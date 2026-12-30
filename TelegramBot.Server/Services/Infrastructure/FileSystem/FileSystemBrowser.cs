@@ -15,7 +15,7 @@ namespace TelegramBot.Server.Services.Infrastructure.FileSystem;
 public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> options, ILogger<FileSystemBrowser> logger)
 {
     private readonly FileSystemOptions _options = options.Value;
-    private readonly Regex _folderRegex = new(options.Value.SectionFolderPattern, RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private readonly Regex _folderRegex = new(options.Value.SectionFolderPattern, RegexOptions.IgnoreCase | RegexOptions.Compiled, TimeSpan.FromSeconds(1));
 
     [GeneratedRegex(@"(?:^|[_ -])[BSCPKITGM]+\d*[_ -][ASRPGJOVIK]+\d*", RegexOptions.IgnoreCase, "ru-RU")]
     private static partial Regex ValidRvtFilePattern();
@@ -23,10 +23,10 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
     [GeneratedRegex(@"\.\d{3,5}$")]
     private static partial Regex RevitBackupFilePattern();
 
-    private static readonly HashSet<string> _sectionAcronyms = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly string[] _sectionAcronyms =
+    [
         "AR", "AS", "APT", "KJ", "KR", "KG", "OV", "VK", "EOM", "EM", "PS", "SS", "OViK"
-    };
+    ];
 
     private const long _rvtMinFileSizeBytes = 50L * 1024 * 1024;
 
@@ -268,8 +268,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
     internal static string CreateSelectionToken(string path)
     {
         var normalized = FileSystemOptions.NormalizePath(path).ToUpperInvariant();
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(normalized));
-        return Convert.ToHexString(hash)[..16];
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)), 0, 8);
     }
 
     /// <summary>
@@ -303,8 +302,12 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
     /// <summary>Папки разделов внутри ProjectDirectoryName, имя которых содержит известный acronym.</summary>
     private List<string>? GetSectionFolders(string path) =>
         Scan<List<string>>(path, [], () =>
-            [.. Directory.GetDirectories(path, "*", _enumOptions)
-                .Where(static dir => !Path.GetFileName(dir.AsSpan()).Contains('#') && ContainsSectionAcronym(Path.GetFileName(dir)))]);
+            [.. Directory.EnumerateDirectories(path, "*", _enumOptions)
+                .Where(static dir =>
+                {
+                    var name = Path.GetFileName(dir.AsSpan());
+                    return !name.Contains('#') && ContainsSectionAcronym(name);
+                })]);
 
     /// <summary>
     /// Обход сетевой папки. Папки нет — <paramref name="whenMissing"/>; подвели сеть или права — <c>null</c>,
@@ -412,13 +415,16 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
         || folderName.EndsWith("_backup", StringComparison.OrdinalIgnoreCase)
         || folderName.Equals("Revit_temp", StringComparison.OrdinalIgnoreCase);
 
-    private static bool ContainsSectionAcronym(string folderName)
+    private static bool ContainsSectionAcronym(ReadOnlySpan<char> folderName)
     {
-        var folderSpan = folderName.AsSpan();
+        if (folderName.Length > 10)
+        {
+            return false;
+        }
 
         foreach (var acronym in _sectionAcronyms)
         {
-            if (folderSpan.Length <= 10 && folderSpan.EndsWith(acronym, StringComparison.OrdinalIgnoreCase))
+            if (folderName.EndsWith(acronym, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -448,7 +454,7 @@ public sealed partial class FileSystemBrowser(IOptions<FileSystemOptions> option
     private static void TryAddRevitFile(
         FileInfo fileInfo, List<string> mandatoryOnly, List<string> sectionMatched)
     {
-        var name = Path.GetFileNameWithoutExtension(fileInfo.Name);
+        var name = Path.GetFileNameWithoutExtension(fileInfo.Name.AsSpan());
 
         if (name.Length is < 10 or > 50)
         {

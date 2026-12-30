@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using TelegramBot.Core.Constants;
 
 namespace TelegramBot.Server.Models;
@@ -36,8 +37,8 @@ public static class CommandCatalog
         new(CommandCodes.Clash, "Clash Detect", CallbackPrefixes.Clash, CommandGroup.Automation),
     ];
 
-    private static readonly IReadOnlyDictionary<string, CommandDefinition> _byPrefix =
-        All.ToDictionary(command => command.Prefix);
+    private static readonly FrozenDictionary<string, CommandDefinition> _byPrefix =
+        All.ToFrozenDictionary(command => command.Prefix);
 
     public static IEnumerable<CommandDefinition> GetByGroup(CommandGroup group)
     {
