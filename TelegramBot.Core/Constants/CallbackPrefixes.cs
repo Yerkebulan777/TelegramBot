@@ -54,17 +54,58 @@ public static class CallbackPrefixes
     /// <summary>Удаление сессии.</summary>
     public const string DeleteSession = "DELETESESSION:";
 
-    /// <summary>Удаление команды.</summary>
-    public const string DeleteCommand = "DELETECOMMAND:";
-
     /// <summary>Подтверждение удаления сессии.</summary>
     public const string ConfirmDeleteSession = "CONFIRMDELETESESSION:";
 
-    /// <summary>Подтверждение удаления команды.</summary>
+    /// <summary>Фильтр статуса в /status.</summary>
+    public const string StatusFilter = "STATUSFILTER:";
+
+    /// <summary>Постраничная навигация по командам сессии. Аргумент: "sessionId:filter:page".</summary>
+    public const string CommandsPage = "CMDPAGE:";
+
+    /// <summary>Переключение выбора команды на экране сессии. Аргумент: "sessionId:commandId:filter:page".</summary>
+    public const string CommandToggle = "CMDTOGGLE:";
+
+    /// <summary>Выбрать все или снять выбор видимых команд на экране сессии. Аргумент: "sessionId:filter:page".</summary>
+    public const string CommandSelectAll = "CMDSELALL:";
+
+    /// <summary>Подтверждение удаления выбранных команд. Аргумент: "sessionId:filter:page".</summary>
+    public const string DeleteSelectedCommands = "DELSEL:";
+
+    /// <summary>Удаление выбранных команд. Аргумент: "sessionId:filter:page".</summary>
+    public const string ConfirmDeleteSelectedCommands = "CONFIRMDELSEL:";
+
+    /// <summary>Повторный запуск выбранных команд на экране сессии. Аргумент: "sessionId:filter".</summary>
+    public const string RerunSelected = "RERUNSELECTED:";
+
+    // ── Устаревшие префиксы /status (живые сообщения в Telegram: обновляют экран) ──
+
+    /// <summary>Старые сообщения /status. Страниц больше нет, обработчик заново показывает список.</summary>
+    public const string StatusPage = "STATUSPAGE:";
+
+    /// <summary>Устаревшее удаление команды: обновляет экран сессии.</summary>
+    public const string DeleteCommand = "DELETECOMMAND:";
+
+    /// <summary>Устаревшее подтверждение удаления команды: обновляет экран сессии.</summary>
     public const string ConfirmDeleteCommand = "CONFIRMDELETECOMMAND:";
 
-    /// <summary>Удаление сессии по типу.</summary>
+    /// <summary>Устаревшее удаление сессии по типу: обновляет экран сессии.</summary>
     public const string DeleteSessionByType = "DELETESESSIONBYTYPE:";
+
+    /// <summary>Устаревшее подтверждение удаления сессии по типу: обновляет экран сессии.</summary>
+    public const string ConfirmDeleteSessionByType = "CONFIRMDELETESESSIONBYTYPE:";
+
+    /// <summary>Устаревший повторный запуск команды: обновляет экран сессии.</summary>
+    public const string RerunCommand = "RERUNCMD:";
+
+    /// <summary>Устаревший режим выбора для повтора: обновляет экран сессии.</summary>
+    public const string RerunSelection = "RERUNSEL:";
+
+    /// <summary>Устаревшее переключение команды для повтора: обновляет экран сессии.</summary>
+    public const string RerunToggle = "RERUNTOGGLE:";
+
+    /// <summary>Устаревший повтор всех команд сессии: обновляет экран сессии.</summary>
+    public const string RerunAll = "RERUNALL:";
 
     /// <summary>Выбрать все папки разделов.</summary>
     public const string SelectAll = "SELECTALLSECTIONS:"; // значение не менять: живые сообщения в Telegram
@@ -80,28 +121,6 @@ public static class CallbackPrefixes
 
     /// <summary>Отмена выбора RVT-файлов.</summary>
     public const string CancelFileSelection = "CANCELFILESEL:";
-
-    /// <summary>Подтверждение удаления сессии по типу.</summary>
-    public const string ConfirmDeleteSessionByType = "CONFIRMDELETESESSIONBYTYPE:";
-
-    /// <summary>Фильтр статуса в /status.</summary>
-    public const string StatusFilter = "STATUSFILTER:";
-
-    /// <summary>Старые сообщения /status. Страниц больше нет, обработчик заново показывает список.</summary>
-    public const string StatusPage = "STATUSPAGE:";
-
-    /// <summary>Постраничная навигация по командам сессии. Аргумент: "sessionId:filter:page".</summary>
-    public const string CommandsPage = "CMDPAGE:";
-
-    /// <summary>Повторный запуск команды. Аргумент: "commandId:filter".</summary>
-    public const string RerunCommand = "RERUNCMD:";
-
-    public const string RerunSelection = "RERUNSEL:";
-    public const string RerunToggle = "RERUNTOGGLE:";
-    public const string RerunSelected = "RERUNSELECTED:";
-
-    /// <summary>Повторный запуск всех завершённых команд сессии или выбранного типа. Аргумент: "sessionId:filter".</summary>
-    public const string RerunAll = "RERUNALL:";
 
     /// <summary>Изменение общего корневого UNC-пути.</summary>
     public const string RootPath = "ROOTPATH:";

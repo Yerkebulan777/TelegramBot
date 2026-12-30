@@ -10,6 +10,9 @@ public static class StatusFilters
     public const string Done = "DONE";
     public const string Failed = "FAILED";
 
+    /// <summary>Режим сводки одной сессии (не фильтр списка).</summary>
+    public const string Summary = "SUMMARY";
+
     /// <summary>Заголовок по умолчанию.</summary>
     public const string AllTitle = "📋 Все сессии";
 

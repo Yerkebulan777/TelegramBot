@@ -147,15 +147,6 @@ public sealed class CommandSubmissionService(
             : await SubmitRerunSnapshotsAsync(userId, username, sources);
     }
 
-    internal async Task<RerunResult> SubmitRerunSessionAsync(
-        long userId, string username, int sessionId, string? commandFilter = null)
-    {
-        var sources = await commandDataService.GetSessionRerunSnapshotsAsync(sessionId, userId, commandFilter);
-        return sources.Count == 0
-            ? new RerunResult.Unavailable()
-            : await SubmitRerunSnapshotsAsync(userId, username, sources);
-    }
-
     private async Task<RerunResult> SubmitRerunSnapshotsAsync(
         long userId, string username, List<CommandRerunSnapshot> sources)
     {

@@ -256,16 +256,6 @@ public sealed class CommandDataService(
             new { CommandIds = commandIds, SessionId = sessionId, CommandText = commandText?.ToUpperInvariant(), UserId = userId })).ToList();
     }
 
-    /// <summary>Читает все завершённые команды владельца в сессии, при необходимости ограничивая типом команды.</summary>
-    public async Task<List<CommandRerunSnapshot>> GetSessionRerunSnapshotsAsync(
-        int sessionId, long userId, string? commandText = null)
-    {
-        await using var conn = await CreateOpenConnectionAsync();
-        return (await conn.QueryAsync<CommandRerunSnapshot>(
-            SqlQueries.Commands.GetRerunSnapshotsBySession,
-            new { SessionId = sessionId, CommandText = commandText?.ToUpperInvariant(), UserId = userId })).ToList();
-    }
-
     /// <summary>Файлы из списка, для которых сейчас есть активная команда (<c>pending</c> или <c>processing</c>).</summary>
     public async Task<HashSet<string>> GetActiveFilePathsAsync(IReadOnlyList<string> filePaths)
     {
@@ -296,43 +286,30 @@ public sealed class CommandDataService(
         return ready.ToHashSet(StringComparer.Ordinal);
     }
 
-    /// <summary>Мягкое удаление команды владельца. processing не удаляется.</summary>
-    public async Task<bool> DeleteCommandAsync(int commandId, long userId)
+    /// <summary>Мягкое удаление выбранных команд у владельца сессии. processing не удаляется.</summary>
+    public async Task<int> DeleteCommandsAsync(int sessionId, int[] commandIds, long userId, string? commandText = null)
     {
-        try
+        if (commandIds.Length == 0)
         {
-            await using var conn = await CreateOpenConnectionAsync();
-            var affected = await conn.ExecuteAsync(
-                SqlQueries.Commands.SoftDelete, new { CommandId = commandId, UserId = userId });
-
-            if (affected == 0)
-            {
-                Logger.LogWarning("Failed to delete command {CommandId}: not found, not owned, or processing", commandId);
-                return false;
-            }
-
-            return true;
+            return 0;
         }
-        catch (Exception e)
-        {
-            Logger.LogError(e, "Failed to delete command {CommandId}", commandId);
-            return false;
-        }
-    }
 
-    /// <summary>Мягкое удаление команд по типу у владельца сессии. processing не удаляется.</summary>
-    public async Task<int> DeleteCommandsByTypeAsync(int sessionId, string commandType, long userId)
-    {
         try
         {
             await using var conn = await CreateOpenConnectionAsync();
             return await conn.ExecuteAsync(
-                SqlQueries.Commands.SoftDeleteBySessionAndType,
-                new { SessionId = sessionId, CommandType = commandType, UserId = userId });
+                SqlQueries.Commands.SoftDeleteByIds,
+                new
+                {
+                    SessionId = sessionId,
+                    CommandIds = commandIds,
+                    CommandText = commandText?.ToUpperInvariant(),
+                    UserId = userId
+                });
         }
         catch (Exception e)
         {
-            Logger.LogError(e, "Failed to delete commands of type {CommandType} in session {SessionId}", commandType, sessionId);
+            Logger.LogError(e, "Failed to delete selected commands in session {SessionId}", sessionId);
             return 0;
         }
     }

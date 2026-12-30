@@ -2,7 +2,6 @@ using Telegram.Bot.Types.ReplyMarkups;
 using TelegramBot.Core.Constants;
 using TelegramBot.Core.Models;
 using TelegramBot.Data;
-using TelegramBot.Server.Helpers;
 using TelegramBot.Server.Services.Infrastructure.Telegram;
 
 namespace TelegramBot.Server.Services.Application.Handlers;
@@ -16,22 +15,35 @@ public sealed class SessionManagementHandler(
     CommandSubmissionService commandSubmissionService,
     ILogger<SessionManagementHandler> logger) : CallbackHandlerBase(logger)
 {
+    private sealed record LoadedCommandsView(
+        int SessionId,
+        string Filter,
+        SessionStatus Status,
+        List<SessionCommands> AllCommands,
+        List<SessionCommands> VisibleCommands,
+        List<int> SelectableIds);
+
     public override HashSet<string> SupportedPrefixes { get; } =
     [
         CallbackPrefixes.SessionDetails,
         CallbackPrefixes.DeleteSession,
-        CallbackPrefixes.DeleteCommand,
         CallbackPrefixes.ConfirmDeleteSession,
+        CallbackPrefixes.StatusFilter,
+        CallbackPrefixes.CommandsPage,
+        CallbackPrefixes.CommandToggle,
+        CallbackPrefixes.CommandSelectAll,
+        CallbackPrefixes.DeleteSelectedCommands,
+        CallbackPrefixes.ConfirmDeleteSelectedCommands,
+        CallbackPrefixes.RerunSelected,
+        // Устаревшие префиксы (живые сообщения): обновляют экран без старых веток исполнения.
+        CallbackPrefixes.StatusPage,
+        CallbackPrefixes.DeleteCommand,
         CallbackPrefixes.ConfirmDeleteCommand,
         CallbackPrefixes.DeleteSessionByType,
         CallbackPrefixes.ConfirmDeleteSessionByType,
-        CallbackPrefixes.StatusFilter,
-        CallbackPrefixes.StatusPage,
-        CallbackPrefixes.CommandsPage,
         CallbackPrefixes.RerunCommand,
         CallbackPrefixes.RerunSelection,
         CallbackPrefixes.RerunToggle,
-        CallbackPrefixes.RerunSelected,
         CallbackPrefixes.RerunAll
     ];
 
@@ -41,24 +53,28 @@ public sealed class SessionManagementHandler(
         {
             CallbackPrefixes.SessionDetails => HandleSessionDetailsAsync(context),
             CallbackPrefixes.DeleteSession => HandleDeleteSessionConfirmationAsync(context),
-            CallbackPrefixes.DeleteCommand => HandleDeleteCommandConfirmationAsync(context),
             CallbackPrefixes.ConfirmDeleteSession => HandleDeleteSessionAsync(context, cancellationToken),
-            CallbackPrefixes.ConfirmDeleteCommand => HandleDeleteCommandAsync(context, cancellationToken),
-            CallbackPrefixes.DeleteSessionByType => HandleDeleteByTypeConfirmationAsync(context),
-            CallbackPrefixes.ConfirmDeleteSessionByType => HandleDeleteByTypeAsync(context, cancellationToken),
             CallbackPrefixes.StatusFilter => HandleStatusFilterAsync(context),
             CallbackPrefixes.StatusPage => ShowSessionsListAsync(context),
             CallbackPrefixes.CommandsPage => HandleCommandsPageAsync(context),
-            CallbackPrefixes.RerunCommand => HandleRerunCommandAsync(context),
-            CallbackPrefixes.RerunSelection => HandleRerunSelectionAsync(context),
-            CallbackPrefixes.RerunToggle => HandleRerunToggleAsync(context),
+            CallbackPrefixes.CommandToggle => HandleCommandToggleAsync(context),
+            CallbackPrefixes.CommandSelectAll => HandleCommandSelectAllAsync(context),
+            CallbackPrefixes.DeleteSelectedCommands => HandleDeleteSelectedConfirmationAsync(context),
+            CallbackPrefixes.ConfirmDeleteSelectedCommands => HandleDeleteSelectedAsync(context, cancellationToken),
             CallbackPrefixes.RerunSelected => HandleRerunSelectedAsync(context),
-            CallbackPrefixes.RerunAll => HandleRerunAllAsync(context),
+            CallbackPrefixes.DeleteSessionByType
+                or CallbackPrefixes.ConfirmDeleteSessionByType
+                or CallbackPrefixes.RerunSelection
+                or CallbackPrefixes.RerunAll => HandleLegacySessionRefreshAsync(context),
+            CallbackPrefixes.DeleteCommand
+                or CallbackPrefixes.ConfirmDeleteCommand
+                or CallbackPrefixes.RerunCommand
+                or CallbackPrefixes.RerunToggle => HandleLegacyCommandRefreshAsync(context),
             _ => Task.CompletedTask
         };
     }
 
-    // ────────────────────────── Filter ──────────────────────────
+    // ────────────────────────── Filter & View ──────────────────────────
 
     private async Task HandleStatusFilterAsync(CallbackContext context)
     {
@@ -73,67 +89,88 @@ public sealed class SessionManagementHandler(
     /// <summary>Страница списка файлов внутри сессии. Аргумент: "sessionId:filter:page".</summary>
     private async Task HandleCommandsPageAsync(CallbackContext context)
     {
-        var parts = context.ParsedCallback.Argument.Split(':', 3);
-        if (parts.Length < 3
-            || !int.TryParse(parts[0], out var sessionId) || sessionId <= 0
-            || !int.TryParse(parts[2], out var page) || page < 0)
+        if (!TryParsePagedId(context, "sessionId:filter:page", allowMissingPage: false, out var sessionId, out var filter, out var page))
         {
-            LogInvalidInput("sessionId:filter:page", context.ParsedCallback.Argument, context.Username, context.UserId);
             return;
         }
 
-        await RenderCommandsViewAsync(context, sessionId, parts[1], page);
+        await RenderCommandsViewAsync(context, sessionId, filter, page);
     }
 
-    /// <summary>Загружает команды сессии и редактирует сообщение клавиатурой/текстом списка файлов.</summary>
-    private async Task RenderCommandsViewAsync(CallbackContext context, int sessionId, string filter, int page = 0)
+    private async Task<LoadedCommandsView?> TryLoadCommandsViewAsync(
+        CallbackContext context, int sessionId, string rawFilter)
     {
-        filter = NormalizeViewFilter(filter);
         context.Session.SessionId = sessionId;
 
         var sessionStatus = await TryGetOwnedSessionAsync(context, sessionId);
         if (sessionStatus is null)
         {
-            return;
+            return null;
         }
 
-        var sessionCommands = await sessionDataService.GetSessionsCommandsAsync(sessionId, context.UserId);
-        var selecting = context.Session.RerunSelection == (sessionId, filter);
-        if (!selecting)
+        var allCommands = await sessionDataService.GetSessionsCommandsAsync(sessionId, context.UserId);
+        var filter = NormalizeCommandFilter(rawFilter);
+        var commandFilter = ToCommandFilter(filter);
+        if (commandFilter is not null && !allCommands.Any(c => c.MatchesFilter(commandFilter)))
         {
-            context.Session.RerunSelection = null;
-            context.Session.RerunCommandIds.Clear();
+            filter = StatusFilters.All;
+            commandFilter = null;
         }
-        var keyboard = keyboardBuilder.GetSessionCommandsKeyboard(sessionCommands, sessionId, filter, page,
-            selecting ? context.Session.RerunCommandIds : null);
+
+        var visibleCommands = commandFilter is null
+            ? allCommands
+            : allCommands.Where(c => c.MatchesFilter(commandFilter)).ToList();
+        var selectableIds = visibleCommands
+            .Where(static c => c.CanSelect)
+            .Select(static c => c.CommandId)
+            .ToList();
+
+        return new LoadedCommandsView(sessionId, filter, sessionStatus, allCommands, visibleCommands, selectableIds);
+    }
+
+    private async Task RenderLoadedCommandsViewAsync(
+        CallbackContext context, LoadedCommandsView view, int page = 0)
+    {
+        context.Session.CommandSelection.SyncVisible(view.SessionId, view.Filter, view.SelectableIds);
+        var keyboard = keyboardBuilder.GetSessionCommandsKeyboard(
+            view.AllCommands, view.SessionId, view.Filter, page, context.Session.CommandSelection.CommandIds);
         await outputService.EditMessageTextWithKeyboardAsync(
-            context.UserId, context.MessageId, SessionsListRenderer.BuildStatusReply(sessionStatus, sessionCommands)
-                + (selecting ? "\nВыберите завершённые команды для повтора." : ""), keyboard);
+            context.UserId, context.MessageId, SessionsListRenderer.BuildStatusReply(view.Status, view.AllCommands), keyboard);
         context.Session.StatusMessageId = context.MessageId;
+    }
+
+    /// <summary>Загружает команды сессии и редактирует сообщение клавиатурой/текстом списка файлов.</summary>
+    private async Task RenderCommandsViewAsync(CallbackContext context, int sessionId, string filter, int page = 0)
+    {
+        var view = await TryLoadCommandsViewAsync(context, sessionId, filter);
+        if (view is not null)
+        {
+            await RenderLoadedCommandsViewAsync(context, view, page);
+        }
     }
 
     // ────────────────────────── Session Details ──────────────────────────
 
     private async Task HandleSessionDetailsAsync(CallbackContext context)
     {
-        if (!TryParseCompoundId(context, out var sessionId, out var filter))
+        if (!TryParseCompoundId(context, out var sessionId, out var rawFilter))
         {
             return;
         }
 
-        filter = NormalizeViewFilter(filter);
         var session = context.Session;
-
-        if (string.Equals(filter, "SUMMARY", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(rawFilter, StatusFilters.Summary, StringComparison.OrdinalIgnoreCase))
         {
             Logger.LogInformation("{Username} view session summary {SessionId}", context.Username, sessionId);
             session.SessionId = sessionId;
+            session.CommandSelection.Clear();
 
             var sessionStatus = await TryGetOwnedSessionAsync(context, sessionId);
             if (sessionStatus is null)
             {
                 return;
             }
+
             var keyboard = keyboardBuilder.GetSessionStatusKeyboard(sessionId);
             await outputService.EditMessageTextWithKeyboardAsync(
                 context.UserId, context.MessageId, SessionsListRenderer.BuildStatusReply(sessionStatus), keyboard);
@@ -141,14 +178,14 @@ public sealed class SessionManagementHandler(
         }
         else
         {
+            var filter = NormalizeCommandFilter(rawFilter);
             Logger.LogInformation("{Username} view cmds {SessionId} with filter {Filter}",
                 context.Username, sessionId, filter);
             await RenderCommandsViewAsync(context, sessionId, filter);
         }
-
     }
 
-    // ────────────────────── Delete Confirmation dialogs ──────────────────────
+    // ────────────────────── Delete Session ──────────────────────
 
     private async Task HandleDeleteSessionConfirmationAsync(CallbackContext context)
     {
@@ -167,81 +204,7 @@ public sealed class SessionManagementHandler(
         await outputService.EditMessageTextWithKeyboardAsync(
             context.UserId, context.MessageId,
             $"Удалить сессию #{sessionId} и все её команды?", keyboard);
-
     }
-
-    private async Task HandleDeleteCommandConfirmationAsync(CallbackContext context)
-    {
-        if (!TryParseCompoundId(context, out var commandId, out var filter))
-        {
-            return;
-        }
-
-        filter = NormalizeViewFilter(filter);
-        var sessionId = await ResolveSessionByCommandAsync(context, commandId);
-        if (!sessionId.HasValue)
-        {
-            return;
-        }
-
-        var command = await sessionDataService.GetSessionCommandAsync(commandId, context.UserId, sessionId.Value);
-        if (command is null)
-        {
-            return;
-        }
-
-        Logger.LogInformation("{Username} requested delete confirmation for command {CommandId}",
-            context.Username, commandId);
-
-        var keyboard = new InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton.WithCallbackData("🔴 Удалить", $"{CallbackPrefixes.ConfirmDeleteCommand}{commandId}:{filter}"),
-            InlineKeyboardButton.WithCallbackData("🔁 Повторить", $"{CallbackPrefixes.RerunCommand}{commandId}:{filter}")
-        ],
-        [
-            InlineKeyboardButton.WithCallbackData("↩️ Назад", $"{CallbackPrefixes.SessionDetails}{sessionId.Value}:{filter}")
-        ]]);
-
-        var detail = $"{command.Command}: {Path.GetFileName(command.FileName)}";
-        if (command.HasFailureDetail)
-        {
-            var reason = CompletionMessageFormatter.FormatReason(command);
-            var label = CompletionMessageFormatter.StatusLabel(command.Status);
-            detail += $"\n{label}: {reason}";
-        }
-        else if (command.Status == Statuses.Done && command.IsUpToDate)
-        {
-            detail += "\n✅ Файл уже актуален (экспорт не требовался)";
-        }
-        await outputService.EditMessageTextWithKeyboardAsync(
-            context.UserId, context.MessageId,
-            detail, keyboard);
-
-    }
-
-    private async Task HandleDeleteByTypeConfirmationAsync(CallbackContext context)
-    {
-        if (!TryParseCompoundId(context, out var sessionId, out var commandType)
-            || string.IsNullOrEmpty(commandType))
-        {
-            LogInvalidInput("ID:Type", context.ParsedCallback.Argument, context.Username, context.UserId);
-            return;
-        }
-
-        Logger.LogInformation("{Username} requested delete confirmation for type {CommandType} in session {SessionId}",
-            context.Username, commandType, sessionId);
-
-        var keyboard = BuildConfirmationKeyboard(
-            CallbackPrefixes.ConfirmDeleteSessionByType, $"{sessionId}:{commandType}",
-            CallbackPrefixes.SessionDetails, $"{sessionId}:{commandType}");
-
-        await outputService.EditMessageTextWithKeyboardAsync(
-            context.UserId, context.MessageId,
-            $"Удалить все команды типа «{commandType}» из сессии #{sessionId}?", keyboard);
-
-    }
-
-    // ────────────────────── Delete Execution ──────────────────────
 
     private async Task HandleDeleteSessionAsync(CallbackContext context, CancellationToken cancellationToken)
     {
@@ -260,173 +223,178 @@ public sealed class SessionManagementHandler(
         }
 
         await ShowSessionsListAsync(context);
-
     }
 
-    private async Task HandleDeleteCommandAsync(CallbackContext context, CancellationToken cancellationToken)
+    // ────────────────────── Delete Selected Commands ──────────────────────
+
+    private async Task HandleDeleteSelectedConfirmationAsync(CallbackContext context)
     {
-        if (!TryParseCompoundId(context, out var commandId, out var filter))
+        if (!TryParsePagedId(context, "sessionId:filter:page", allowMissingPage: true, out var sessionId, out var filter, out var page))
         {
             return;
         }
 
-        filter = NormalizeViewFilter(filter);
-        Logger.LogInformation("{Username} delete cmd {CommandId}", context.Username, commandId);
-
-        var sessionId = await ResolveSessionByCommandAsync(context, commandId);
-        if (!sessionId.HasValue || !await commandDataService.DeleteCommandAsync(commandId, context.UserId))
+        if (!context.Session.CommandSelection.HasSelectionFor(sessionId, filter))
         {
-            await outputService.AnswerCallbackAsync(
-                context, "⚠️ Команда выполняется или недоступна");
+            await outputService.AnswerCallbackAsync(context, "⚠️ Сначала выберите файлы");
             return;
         }
 
-        context.Session.SessionId = sessionId.Value;
-        await HandlePostDeletionAsync(context, sessionId.Value, filter, cancellationToken);
+        var view = await TryLoadCommandsViewAsync(context, sessionId, filter);
+        if (view is null)
+        {
+            await ShowSessionsListAsync(context);
+            return;
+        }
 
+        context.Session.CommandSelection.SyncVisible(view.SessionId, view.Filter, view.SelectableIds);
+        var deletableCount = context.Session.CommandSelection.CommandIds.Count;
+        if (deletableCount == 0)
+        {
+            await outputService.AnswerCallbackAsync(context, "⚠️ Выбранные команды выполняются или недоступны");
+            await RenderLoadedCommandsViewAsync(context, view, page);
+            return;
+        }
+
+        var keyboard = BuildConfirmationKeyboard(
+            CallbackPrefixes.ConfirmDeleteSelectedCommands, $"{view.SessionId}:{view.Filter}:{page}",
+            CallbackPrefixes.CommandsPage, $"{view.SessionId}:{view.Filter}:{page}");
+
+        await outputService.EditMessageTextWithKeyboardAsync(
+            context.UserId, context.MessageId,
+            $"Удалить выбранные команды ({deletableCount}) из сессии #{view.SessionId}?", keyboard);
     }
 
-    private async Task HandleDeleteByTypeAsync(CallbackContext context, CancellationToken cancellationToken)
+    private async Task HandleDeleteSelectedAsync(CallbackContext context, CancellationToken cancellationToken)
     {
-        if (!TryParseCompoundId(context, out var sessionId, out var commandType)
-            || string.IsNullOrEmpty(commandType))
+        if (!TryParsePagedId(context, "sessionId:filter:page", allowMissingPage: true, out var sessionId, out var filter, out var page))
         {
-            LogInvalidInput("ID:Type", context.ParsedCallback.Argument, context.Username, context.UserId);
             return;
         }
 
-        Logger.LogInformation("{Username} delete all commands of type {CommandType} in session {SessionId}",
-            context.Username, commandType, sessionId);
+        var ids = context.Session.CommandSelection.SnapshotIds(sessionId, filter);
+        if (ids.Length == 0)
+        {
+            await outputService.AnswerCallbackAsync(context, "⚠️ Сначала выберите файлы");
+            await RenderCommandsViewAsync(context, sessionId, filter, page);
+            return;
+        }
 
-        var deleted = await commandDataService.DeleteCommandsByTypeAsync(sessionId, commandType, context.UserId);
+        var deleted = await commandDataService.DeleteCommandsAsync(sessionId, ids, context.UserId, ToCommandFilter(filter));
+        context.Session.CommandSelection.Clear();
         if (deleted == 0)
         {
-            Logger.LogWarning("{Username} no commands deleted for type {CommandType} session {SessionId}",
-                context.Username, commandType, sessionId);
+            await outputService.AnswerCallbackAsync(context, "⚠️ Выбранные команды выполняются или недоступны");
         }
 
         context.Session.SessionId = sessionId;
-        await HandlePostDeletionAsync(context, sessionId, StatusFilters.All, cancellationToken);
-
+        await HandlePostDeletionAsync(context, sessionId, filter, page, cancellationToken);
     }
 
-    // ────────────────────── Rerun ──────────────────────
+    // ────────────────────── Selection & Rerun ──────────────────────
 
-    private async Task HandleRerunSelectionAsync(CallbackContext context)
+    private async Task HandleCommandToggleAsync(CallbackContext context)
     {
-        if (!TryParseCompoundId(context, out var sessionId, out var filter))
+        if (!TryParseToggleArgs(context, out var sessionId, out var commandId, out var filter, out var page))
         {
             return;
         }
 
-        filter = NormalizeViewFilter(filter);
-        if (filter == "SUMMARY" || await TryGetOwnedSessionAsync(context, sessionId) is null)
+        var view = await TryLoadCommandsViewAsync(context, sessionId, filter);
+        if (view is null)
         {
+            await outputService.AnswerCallbackAsync(context, "⚠️ Сессия недоступна");
+            await ShowSessionsListAsync(context);
             return;
         }
 
-        var session = context.Session;
-        session.RerunSelection = session.RerunSelection == (sessionId, filter) ? null : (sessionId, filter);
-        session.RerunCommandIds.Clear();
-        await RenderCommandsViewAsync(context, sessionId, filter);
+        var command = view.AllCommands.FirstOrDefault(c => c.CommandId == commandId);
+        if (command is null)
+        {
+            await outputService.AnswerCallbackAsync(context, "⚠️ Команда недоступна");
+            await RenderLoadedCommandsViewAsync(context, view, page);
+            return;
+        }
+
+        if (!command.CanSelect)
+        {
+            await outputService.AnswerCallbackAsync(context, "⚠️ Команда сейчас выполняется");
+            await RenderLoadedCommandsViewAsync(context, view, page);
+            return;
+        }
+
+        if (!command.MatchesFilter(ToCommandFilter(view.Filter)))
+        {
+            await outputService.AnswerCallbackAsync(context, "⚠️ Команда не относится к выбранной вкладке");
+            await RenderLoadedCommandsViewAsync(context, view, page);
+            return;
+        }
+
+        context.Session.CommandSelection.Toggle(view.SessionId, view.Filter, commandId);
+        await RenderLoadedCommandsViewAsync(context, view, page);
     }
 
-    private async Task HandleRerunToggleAsync(CallbackContext context)
+    private async Task HandleCommandSelectAllAsync(CallbackContext context)
     {
-        var parts = context.ParsedCallback.Argument.Split(':', 3);
-        if (parts.Length != 3 || !int.TryParse(parts[0], out var commandId) || commandId <= 0
-            || !int.TryParse(parts[2], out var page) || page < 0
-            || context.Session.RerunSelection is not { } selection || selection.Filter != NormalizeViewFilter(parts[1]))
+        if (!TryParsePagedId(context, "sessionId:filter:page", allowMissingPage: false, out var sessionId, out var filter, out var page))
         {
             return;
         }
 
-        var command = await sessionDataService.GetSessionCommandAsync(commandId, context.UserId, selection.SessionId);
-        var commandFilter = ToCommandFilter(selection.Filter);
-        if (command is null
-            || !command.CanRerun
-            || (commandFilter is not null && !string.Equals(command.Command, commandFilter, StringComparison.OrdinalIgnoreCase)))
-        {
-            await outputService.AnswerCallbackAsync(context, "⚠️ Команда уже активна или недоступна");
-            return;
-        }
-
-        if (!context.Session.RerunCommandIds.Add(commandId))
-        {
-            context.Session.RerunCommandIds.Remove(commandId);
-        }
-        await RenderCommandsViewAsync(context, selection.SessionId, selection.Filter, page);
-    }
-
-    private async Task HandleRerunAllAsync(CallbackContext context)
-    {
-        if (!TryParseCompoundId(context, out var sessionId, out var filter))
+        var view = await TryLoadCommandsViewAsync(context, sessionId, filter);
+        if (view is null)
         {
             return;
         }
 
-        filter = NormalizeViewFilter(filter);
-        if (filter == "SUMMARY")
+        if (view.SelectableIds.Count == 0)
         {
+            await outputService.AnswerCallbackAsync(context, "⚠️ Нет доступных команд (выполняются)");
+            await RenderLoadedCommandsViewAsync(context, view, page);
             return;
         }
 
-        var commandFilter = ToCommandFilter(filter);
-        Logger.LogInformation("{Username} rerun all cmds in session {SessionId} filter={Filter}",
-            context.Username, sessionId, commandFilter ?? StatusFilters.All);
-        await TryRerunAsync(
-            context,
-            () => commandSubmissionService.SubmitRerunSessionAsync(context.UserId, context.Username, sessionId, commandFilter),
-            sessionId, commandFilter, null);
+        context.Session.CommandSelection.ToggleAll(view.SessionId, view.Filter, view.SelectableIds);
+        await RenderLoadedCommandsViewAsync(context, view, page);
     }
 
     private async Task HandleRerunSelectedAsync(CallbackContext context)
     {
-        if (!TryParseCompoundId(context, out var sessionId, out var filter))
+        if (!TryParseCompoundId(context, out var sessionId, out var rawFilter))
         {
             return;
         }
 
-        filter = NormalizeViewFilter(filter);
-        if (context.Session.RerunSelection != (sessionId, filter))
+        var filter = NormalizeCommandFilter(rawFilter);
+        if (!context.Session.CommandSelection.HasSelectionFor(sessionId, filter))
+        {
+            await outputService.AnswerCallbackAsync(context, "⚠️ Сначала выберите файлы");
+            return;
+        }
+
+        var view = await TryLoadCommandsViewAsync(context, sessionId, filter);
+        if (view is null)
         {
             return;
         }
 
-        var ids = context.Session.RerunCommandIds.ToArray();
-        if (ids.Length == 0)
+        var selectedIds = context.Session.CommandSelection.CommandIds;
+        var rerunnableIds = view.VisibleCommands
+            .Where(c => c.CanRerun && selectedIds.Contains(c.CommandId))
+            .Select(static c => c.CommandId)
+            .ToArray();
+        if (rerunnableIds.Length == 0)
         {
-            await outputService.AnswerCallbackAsync(context, "⚠️ Выберите команды");
+            await outputService.AnswerCallbackAsync(context, "⚠️ Повторить можно только завершённые команды");
             return;
         }
 
-        var commandFilter = ToCommandFilter(filter);
+        var commandFilter = ToCommandFilter(view.Filter);
         await TryRerunAsync(
             context,
-            () => commandSubmissionService.SubmitRerunCommandsAsync(context.UserId, context.Username, ids, sessionId, commandFilter),
-            sessionId, commandFilter, ids);
+            () => commandSubmissionService.SubmitRerunCommandsAsync(context.UserId, context.Username, rerunnableIds, view.SessionId, commandFilter),
+            view.SessionId, commandFilter, rerunnableIds);
     }
-
-    /// <summary>Создаёт новое задание из снимка завершённой команды.</summary>
-    private async Task HandleRerunCommandAsync(CallbackContext context)
-    {
-        if (!TryParseCompoundId(context, out var commandId, out _))
-        {
-            return;
-        }
-
-        Logger.LogInformation("{Username} rerun source cmd {CommandId}", context.Username, commandId);
-        await TryRerunAsync(
-            context,
-            () => commandSubmissionService.SubmitRerunCommandsAsync(context.UserId, context.Username, [commandId]),
-            null, null, [commandId]);
-    }
-
-    private static string NormalizeViewFilter(string filter) =>
-        string.IsNullOrWhiteSpace(filter) ? StatusFilters.All : filter.ToUpperInvariant();
-
-    private static string? ToCommandFilter(string filter) =>
-        filter == StatusFilters.All ? null : filter;
 
     private async Task TryRerunAsync(
         CallbackContext context, Func<Task<CommandSubmissionService.RerunResult>> submit,
@@ -471,15 +439,62 @@ public sealed class SessionManagementHandler(
 
         Logger.LogInformation("Rerun queued: source={SourceCommandId}, count={SourceCount}, session={SessionId}, corr={CorrelationId}",
             attempt.SourceCommandId, attempt.SourceCount, created.SessionId.Value, attempt.CorrelationId);
-        context.Session.RerunSelection = null;
-        context.Session.RerunCommandIds.Clear();
+        context.Session.CommandSelection.Clear();
         await outputService.AnswerCallbackAsync(context, created.SkippedPairs.Count > 0
             ? $"🔁 Создано задание; пропущено активных: {created.SkippedPairs.Count}"
             : "🔁 Новое задание создано");
         await RenderCommandsViewAsync(context, created.SessionId.Value, StatusFilters.All);
     }
 
+    // ────────────────────── Legacy Compatibility ──────────────────────
+
+    private async Task HandleLegacySessionRefreshAsync(CallbackContext context)
+    {
+        if (!TryParseCompoundId(context, out var sessionId, out var rawFilter))
+        {
+            return;
+        }
+
+        var view = await TryLoadCommandsViewAsync(context, sessionId, rawFilter);
+        if (view is null)
+        {
+            await outputService.AnswerCallbackAsync(context, "⚠️ Сообщение устарело");
+            await ShowSessionsListAsync(context);
+            return;
+        }
+
+        await RenderLoadedCommandsViewAsync(context, view);
+    }
+
+    private async Task HandleLegacyCommandRefreshAsync(CallbackContext context)
+    {
+        if (!TryParsePagedId(context, "commandId:filter[:page]", allowMissingPage: true, out var commandId, out var filter, out var page))
+        {
+            return;
+        }
+
+        var sessionId = await ResolveSessionByCommandAsync(context, commandId);
+        if (!sessionId.HasValue)
+        {
+            await outputService.AnswerCallbackAsync(context, "⚠️ Сообщение устарело");
+            await ShowSessionsListAsync(context);
+            return;
+        }
+
+        await RenderCommandsViewAsync(context, sessionId.Value, filter, page);
+    }
+
     // ────────────────────── Shared Helpers ──────────────────────
+
+    private static string NormalizeCommandFilter(string? filter) =>
+        string.IsNullOrWhiteSpace(filter)
+        || string.Equals(filter, StatusFilters.All, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(filter, StatusFilters.Summary, StringComparison.OrdinalIgnoreCase)
+            ? StatusFilters.All
+            : filter.ToUpperInvariant();
+
+    private static string? ToCommandFilter(string filter) =>
+        filter == StatusFilters.All ? null : filter;
 
     private async Task<bool> DeleteSessionAndMessagesAsync(
         int sessionId, long userId, CancellationToken cancellationToken)
@@ -527,6 +542,58 @@ public sealed class SessionManagementHandler(
         return true;
     }
 
+    /// <summary>Парсит аргумент вида "id:filter:page" (при <paramref name="allowMissingPage"/> — также "id:filter").</summary>
+    private bool TryParsePagedId(
+        CallbackContext context, string formatName, bool allowMissingPage,
+        out int id, out string filter, out int page)
+    {
+        id = 0;
+        filter = StatusFilters.All;
+        page = 0;
+
+        var arg = context.ParsedCallback.Argument;
+        var parts = arg.Split(':', 3);
+        if (parts.Length < (allowMissingPage ? 2 : 3)
+            || !int.TryParse(parts[0], out id) || id <= 0)
+        {
+            LogInvalidInput(formatName, arg, context.Username, context.UserId);
+            return false;
+        }
+
+        if (parts.Length >= 3 && (!int.TryParse(parts[2], out page) || page < 0))
+        {
+            LogInvalidInput(formatName, arg, context.Username, context.UserId);
+            return false;
+        }
+
+        filter = NormalizeCommandFilter(parts[1]);
+        return true;
+    }
+
+    /// <summary>Парсит аргумент вида "sessionId:commandId:filter:page".</summary>
+    private bool TryParseToggleArgs(
+        CallbackContext context, out int sessionId, out int commandId, out string filter, out int page)
+    {
+        sessionId = 0;
+        commandId = 0;
+        filter = StatusFilters.All;
+        page = 0;
+
+        var arg = context.ParsedCallback.Argument;
+        var parts = arg.Split(':', 4);
+        if (parts.Length != 4
+            || !int.TryParse(parts[0], out sessionId) || sessionId <= 0
+            || !int.TryParse(parts[1], out commandId) || commandId <= 0
+            || !int.TryParse(parts[3], out page) || page < 0)
+        {
+            LogInvalidInput("sessionId:commandId:filter:page", arg, context.Username, context.UserId);
+            return false;
+        }
+
+        filter = NormalizeCommandFilter(parts[2]);
+        return true;
+    }
+
     /// <summary>Строит inline-клавиатуру подтверждения: "🔴 Удалить" + "↩️ Назад".</summary>
     private static InlineKeyboardMarkup BuildConfirmationKeyboard(
         string confirmPrefix, string confirmArg, string backPrefix, string backArg)
@@ -539,22 +606,23 @@ public sealed class SessionManagementHandler(
     }
 
     /// <summary>
-    /// После удаления команды(д): если сессия пуста — удаляем её и tracked messages,
-    /// иначе обновляем отображение команд.
+    /// После удаления команд: если сессия пуста — удаляем её и tracked messages (или возвращаем к списку,
+    /// если она уже удалена), иначе обновляем отображение команд.
     /// </summary>
     private async Task HandlePostDeletionAsync(
-        CallbackContext context, int sessionId, string filter, CancellationToken cancellationToken)
+        CallbackContext context, int sessionId, string filter, int page, CancellationToken cancellationToken)
     {
         if (!await sessionDataService.CheckCommandsStatusAsync(sessionId))
         {
-            if (await DeleteSessionAndMessagesAsync(sessionId, context.UserId, cancellationToken))
+            if (await DeleteSessionAndMessagesAsync(sessionId, context.UserId, cancellationToken)
+                || await sessionDataService.GetSessionsStatusAsync(sessionId, context.UserId) is null)
             {
                 await ShowSessionsListAsync(context);
             }
         }
         else
         {
-            await RenderCommandsViewAsync(context, sessionId, filter);
+            await RenderCommandsViewAsync(context, sessionId, filter, page);
         }
     }
 
@@ -583,10 +651,10 @@ public sealed class SessionManagementHandler(
     private async Task ShowSessionsListAsync(CallbackContext context)
     {
         var session = context.Session;
+        session.CommandSelection.Clear();
         var targetMessageId = session.StatusMessageId ?? context.MessageId;
         await sessionsListRenderer.EditExistingAsync(
             context.UserId, targetMessageId, session.StatusFilter, context.Username);
         session.StatusMessageId ??= context.MessageId;
     }
-
 }

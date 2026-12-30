@@ -115,13 +115,24 @@ public sealed class SessionsListRenderer(
         foreach (var command in sessionCommands.Where(static c => c.HasFailureDetail))
         {
             var file = TextTruncator.Truncate(Path.GetFileName(command.FileName), 80);
-            // В списке одна строка на файл; предупреждение CLASH приходит многострочным.
-            var reason = TextTruncator.Truncate(CompletionMessageFormatter.FormatReason(command).ReplaceLineEndings(" "), 100);
+            var isClashWarning = command.Command == CommandCodes.Clash && command.Status == Statuses.Done;
+            var reason = isClashWarning
+                ? CompletionMessageFormatter.FormatReason(command)
+                : TextTruncator.Truncate(CompletionMessageFormatter.FormatReason(command).ReplaceLineEndings(" "), 100);
             var label = CompletionMessageFormatter.StatusLabel(command.Status);
-            var line = $"\n{label} · {command.Command} · {file}: {reason}";
+            var prefix = $"\n{label} · {command.Command} · {file}: ";
+            var line = prefix + reason;
             if (text.Length + line.Length > 3500)
             {
-                _ = text.Append("\n… Подробности — по кнопке файла.");
+                if (isClashWarning)
+                {
+                    var remaining = 3500 - text.Length - prefix.Length;
+                    if (remaining > 50)
+                    {
+                        _ = text.Append(prefix).Append(TextTruncator.Truncate(reason, remaining));
+                    }
+                }
+                _ = text.Append("\n…");
                 return text.ToString();
             }
             _ = text.Append(line);

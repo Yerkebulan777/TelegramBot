@@ -87,46 +87,73 @@ internal static partial class SqlQueries
                     AND c.Status = 'processing'
               );";
 
-        // @UserId IS NULL — все пользователи. Незавершённые задания (в них есть pending/processing)
-        // и задания с недоставленным session_completed не трогает: итоговый отчёт должен видеть все файлы.
-        internal const string SoftDeleteExcessCommands = @"
+        // @UserId IS NULL — все пользователи. Оставляет последние @KeepCount сессий на пользователя;
+        // незавершённые задания (с pending/processing) и завершённые без доставленного session_completed
+        // (пока уведомление не ушло и не исчерпало 20 попыток) не трогает.
+        // Строки Sessions блокируются по возрастанию SessionId, чтобы избежать deadlock между Server и Worker.
+        internal const string SoftDeleteExcessSessions = @"
             WITH ranked AS (
                 SELECT
-                    c.CommandId,
-                    c.SessionId,
+                    s.SessionId,
                     ROW_NUMBER() OVER (
                         PARTITION BY s.UserId
-                        ORDER BY c.CreatedAt DESC, c.CommandId DESC
+                        ORDER BY s.CreatedAt DESC, s.SessionId DESC
                     ) AS rn
-                FROM Commands c
-                JOIN Sessions s ON s.SessionId = c.SessionId
-                WHERE c.Status != 'Deleted'
-                  AND s.Status != 'Deleted'
+                FROM Sessions s
+                WHERE s.Status != 'Deleted'
                   AND (@UserId IS NULL OR s.UserId = @UserId)
-            )
-            UPDATE Commands c
-            SET Status = 'Deleted'
-            FROM ranked r
-            WHERE c.CommandId = r.CommandId
-              AND r.rn > @KeepCount
-              AND c.Status NOT IN ('Deleted', 'pending', 'processing')
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM Commands active
-                  WHERE active.SessionId = r.SessionId
-                    AND active.Status IN ('pending', 'processing')
-              )
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM NotificationOutbox n
-                  WHERE n.SessionId = r.SessionId
-                    AND n.EventType = 'session_completed'
-                    AND n.Status != 'sent'
-              )
-            RETURNING c.SessionId;";
+            ),
+            locked AS (
+                SELECT s.SessionId
+                FROM Sessions s
+                JOIN ranked r ON r.SessionId = s.SessionId
+                WHERE r.rn > @KeepCount
+                  AND s.Status != 'Deleted'
+                ORDER BY s.SessionId
+                FOR UPDATE OF s
+            ),
+            deleted_sessions AS (
+                UPDATE Sessions s
+                SET Status = 'Deleted',
+                    UpdatedAt = NOW()
+                FROM locked l
+                WHERE s.SessionId = l.SessionId
+                  AND s.Status != 'Deleted'
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM Commands active
+                      WHERE active.SessionId = s.SessionId
+                        AND active.Status IN ('pending', 'processing')
+                  )
+                  AND (
+                      NOT EXISTS (
+                          SELECT 1
+                          FROM Commands d
+                          WHERE d.SessionId = s.SessionId
+                            AND d.Status IN ('Done', 'Failed')
+                      )
+                      OR EXISTS (
+                          SELECT 1
+                          FROM NotificationOutbox n
+                          WHERE n.SessionId = s.SessionId
+                            AND n.EventType = 'session_completed'
+                            AND (n.Status = 'sent' OR (n.Status = 'failed' AND n.Attempts >= 20))
+                      )
+                  )
+                RETURNING s.SessionId
+            ),
+" + CascadeDeleteCommandsAndExpireMessages;
 
-        // Хвост после CTE deleted_sessions: сообщения удалённых сессий становятся просроченными.
-        private const string ExpireMessagesAndCountDeletedSessions = @"
+        // Хвост после CTE deleted_sessions: завершённые команды и сообщения удалённых сессий помечаются к удалению.
+        private const string CascadeDeleteCommandsAndExpireMessages = @"
+            deleted_commands AS (
+                UPDATE Commands c
+                SET Status = 'Deleted'
+                FROM deleted_sessions ds
+                WHERE c.SessionId = ds.SessionId
+                  AND c.Status NOT IN ('Deleted', 'pending', 'processing')
+                RETURNING c.CommandId
+            ),
             due_messages AS (
                 UPDATE TrackedMessages t
                 SET DeleteAfter = LEAST(t.DeleteAfter, NOW()),
@@ -136,23 +163,6 @@ internal static partial class SqlQueries
                 RETURNING t.MessageId
             )
             SELECT COUNT(*)::int FROM deleted_sessions;";
-
-        internal const string SoftDeleteSessionsWithoutCommands = @"
-            WITH deleted_sessions AS (
-                UPDATE Sessions s
-                SET Status = 'Deleted',
-                    UpdatedAt = NOW()
-                WHERE s.SessionId = ANY(@SessionIds)
-                  AND s.Status != 'Deleted'
-                  AND NOT EXISTS (
-                      SELECT 1
-                      FROM Commands c
-                      WHERE c.SessionId = s.SessionId
-                        AND c.Status != 'Deleted'
-                  )
-                RETURNING s.SessionId
-            ),
-" + ExpireMessagesAndCountDeletedSessions;
 
         internal const string SoftDeleteInactiveOlderThan = @"
             WITH deleted_sessions AS (
@@ -173,15 +183,7 @@ internal static partial class SqlQueries
                   )
                 RETURNING s.SessionId
             ),
-            deleted_commands AS (
-                UPDATE Commands c
-                SET Status = 'Deleted'
-                FROM deleted_sessions ds
-                WHERE c.SessionId = ds.SessionId
-                  AND c.Status != 'Deleted'
-                RETURNING c.CommandId
-            ),
-" + ExpireMessagesAndCountDeletedSessions;
+" + CascadeDeleteCommandsAndExpireMessages;
 
         internal const string PurgeNotificationOutboxByDeletedSession = @"
             DELETE FROM NotificationOutbox

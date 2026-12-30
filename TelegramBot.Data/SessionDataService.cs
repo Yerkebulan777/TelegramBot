@@ -135,18 +135,18 @@ public sealed class SessionDataService(
         return SessionCreateResult.Created(sessionId, queuedFileCount, skippedPairs);
     }
 
-    private const int StatusCommandHistoryLimit = 15;
+    private const int StatusSessionHistoryLimit = 15;
 
     /// <summary>
     /// Возвращает отфильтрованный список сессий владельца.
-    /// В той же транзакции оставляет последние <see cref="StatusCommandHistoryLimit"/> команд.
+    /// В той же транзакции оставляет последние <see cref="StatusSessionHistoryLimit"/> сессий.
     /// </summary>
     public async Task<List<SessionsList>> GetSessionsListFilteredAsync(
         long userId, string filter, CancellationToken cancellationToken = default)
     {
         await using var conn = await CreateOpenConnectionAsync(cancellationToken);
         await using var tx = await conn.BeginTransactionAsync(cancellationToken);
-        var trimmed = await TrimStatusHistoryAsync(conn, tx, userId);
+        var trimmed = await TrimStatusHistoryAsync(conn, tx, userId, cancellationToken);
         var result = (await conn.QueryAsync<SessionsList>(new CommandDefinition(
             SqlQueries.Sessions.GetListFiltered,
             new { UserId = userId, Filter = filter },
@@ -157,13 +157,11 @@ public sealed class SessionDataService(
         return result;
     }
 
-    /// <summary>Оставляет последние <see cref="StatusCommandHistoryLimit"/> команд каждому пользователю.</summary>
-    public async Task<int> TrimAllStatusHistoryAsync()
+    /// <summary>Оставляет последние <see cref="StatusSessionHistoryLimit"/> сессий каждому пользователю.</summary>
+    public async Task<int> TrimAllStatusHistoryAsync(CancellationToken cancellationToken = default)
     {
-        await using var conn = await CreateOpenConnectionAsync();
-        await using var tx = await conn.BeginTransactionAsync();
-        var trimmed = await TrimStatusHistoryAsync(conn, tx, userId: null);
-        await tx.CommitAsync();
+        await using var conn = await CreateOpenConnectionAsync(cancellationToken);
+        var trimmed = await TrimStatusHistoryAsync(conn, transaction: null, userId: null, cancellationToken);
         LogStatusTrim(userId: null, trimmed);
         return trimmed;
     }
@@ -199,14 +197,6 @@ public sealed class SessionDataService(
         var result = await conn.QueryAsync<SessionCommands>(
             SqlQueries.Commands.GetBySession, new { SessionId = sessionId, UserId = userId });
         return result.ToList();
-    }
-
-    /// <summary>Одна команда владельца (опционально в заданной сессии) без загрузки всей сессии.</summary>
-    public async Task<SessionCommands?> GetSessionCommandAsync(int commandId, long userId, int? sessionId = null)
-    {
-        await using var conn = await CreateOpenConnectionAsync();
-        return await conn.QuerySingleOrDefaultAsync<SessionCommands>(
-            SqlQueries.Commands.GetByIdForOwner, new { CommandId = commandId, SessionId = sessionId, UserId = userId });
     }
 
     /// <summary>
@@ -280,38 +270,28 @@ public sealed class SessionDataService(
 
     /// <summary>
     /// null в <paramref name="userId"/> — все пользователи.
-    /// Возвращает число помеченных команд. Пустые сессии закрываются вторым оператором той же транзакции.
+    /// Возвращает число помеченных сессий (вместе с их завершёнными командами и просроченными сообщениями).
     /// </summary>
-    private async Task<int> TrimStatusHistoryAsync(
-        NpgsqlConnection conn, NpgsqlTransaction transaction, long? userId)
+    private static async Task<int> TrimStatusHistoryAsync(
+        NpgsqlConnection conn, NpgsqlTransaction? transaction, long? userId, CancellationToken cancellationToken)
     {
-        var commandSessionIds = (await conn.QueryAsync<int>(
-            SqlQueries.Sessions.SoftDeleteExcessCommands,
-            new { UserId = userId, KeepCount = StatusCommandHistoryLimit },
-            transaction)).ToArray();
-
-        if (commandSessionIds.Length == 0)
-        {
-            return 0;
-        }
-
-        _ = await conn.QuerySingleAsync<int>(
-            SqlQueries.Sessions.SoftDeleteSessionsWithoutCommands,
-            new { SessionIds = commandSessionIds.Distinct().ToArray() },
-            transaction);
-        return commandSessionIds.Length;
+        return await conn.QuerySingleAsync<int>(new CommandDefinition(
+            SqlQueries.Sessions.SoftDeleteExcessSessions,
+            new { UserId = userId, KeepCount = StatusSessionHistoryLimit },
+            transaction,
+            cancellationToken: cancellationToken));
     }
 
-    private void LogStatusTrim(long? userId, int deletedCommands)
+    private void LogStatusTrim(long? userId, int deletedSessions)
     {
-        if (deletedCommands <= 0)
+        if (deletedSessions <= 0)
         {
             return;
         }
 
         Logger.LogInformation(
-            "Trimmed status history: user={UserId}, commands={Count}, keep={Keep}",
-            userId, deletedCommands, StatusCommandHistoryLimit);
+            "Trimmed status history: user={UserId}, sessions={Count}, keep={Keep}",
+            userId, deletedSessions, StatusSessionHistoryLimit);
     }
 
     /// <summary>Физически удаляет Deleted сессии и их строки старше cutoff (порядок по FK).</summary>

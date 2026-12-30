@@ -90,15 +90,6 @@ internal static partial class SqlQueries
               AND c.Status != 'Deleted'
             ORDER BY c.ExecutionOrder, c.CommandId;";
 
-        internal const string GetByIdForOwner = @"
-            SELECT c.CommandText AS Command, c.FilePath AS FileName, c.Status, c.CommandId, c.ErrorMessage, c.RootPath, c.IsUpToDate
-            FROM Commands c
-            JOIN Sessions s ON s.SessionId = c.SessionId
-            WHERE c.CommandId = @CommandId
-              AND (@SessionId::integer IS NULL OR c.SessionId = @SessionId)
-              AND s.UserId = @UserId
-              AND c.Status != 'Deleted';";
-
         internal const string CountActive = @"
             SELECT COUNT(*)
             FROM Commands c
@@ -106,28 +97,20 @@ internal static partial class SqlQueries
             WHERE c.SessionId = @SessionId
               AND c.Status != 'Deleted';";
 
-        internal const string SoftDelete = @"
-            UPDATE Commands c
-            SET Status = 'Deleted'
-            FROM Sessions s
-            WHERE c.CommandId = @CommandId
-              AND s.SessionId = c.SessionId
-              AND s.UserId = @UserId
-              AND c.Status NOT IN ('Deleted', 'processing');";
-
         internal const string SoftDeleteBySession = @"
             UPDATE Commands SET Status = 'Deleted'
             WHERE SessionId = @SessionId
               AND Status NOT IN ('Deleted', 'processing');";
 
-        internal const string SoftDeleteBySessionAndType = @"
+        internal const string SoftDeleteByIds = @"
             UPDATE Commands c
             SET Status = 'Deleted'
             FROM Sessions s
             WHERE c.SessionId = @SessionId
+              AND c.CommandId = ANY(@CommandIds)
+              AND (@CommandText::text IS NULL OR c.CommandText = @CommandText)
               AND s.SessionId = c.SessionId
               AND s.UserId = @UserId
-              AND c.CommandText = @CommandType
               AND c.Status NOT IN ('Deleted', 'processing');";
 
         internal const string SoftDeleteLegacyCancelled =
@@ -149,19 +132,6 @@ internal static partial class SqlQueries
             JOIN Sessions s ON s.SessionId = c.SessionId
             WHERE c.CommandId = ANY(@CommandIds)
               AND (@SessionId::integer IS NULL OR c.SessionId = @SessionId)
-              AND (@CommandText::text IS NULL OR c.CommandText = @CommandText)
-              AND c.Status IN ('Done', 'Failed')
-              AND c.FilePath IS NOT NULL
-              AND c.RootPath IS NOT NULL
-              AND s.UserId = @UserId
-              AND s.Status != 'Deleted'
-            ORDER BY c.ExecutionOrder, c.CommandId;";
-
-        internal const string GetRerunSnapshotsBySession = @"
-            SELECT c.CommandId AS SourceCommandId, c.CommandText, c.FilePath, c.RootPath, c.Priority, c.ModelPaths, s.ProjectName
-            FROM Commands c
-            JOIN Sessions s ON s.SessionId = c.SessionId
-            WHERE c.SessionId = @SessionId
               AND (@CommandText::text IS NULL OR c.CommandText = @CommandText)
               AND c.Status IN ('Done', 'Failed')
               AND c.FilePath IS NOT NULL

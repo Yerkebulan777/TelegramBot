@@ -192,95 +192,35 @@ public sealed class KeyboardBuilder(FileSystemBrowser fileNavigationService)
 
     public InlineKeyboardMarkup GetSessionCommandsKeyboard(
         List<SessionCommands> sessionCommands, int sessionId, string selectedFilter, int page = 0,
-        HashSet<int>? rerunSelection = null)
+        IReadOnlySet<int>? selectedCommandIds = null)
     {
         var buttons = new List<List<InlineKeyboardButton>>();
-
-        var tabRow = new List<InlineKeyboardButton>();
-
-        var uniqueCommands = sessionCommands
-            .Select(static c => c.Command)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(static c => c, StringComparer.Ordinal)
-            .ToList();
-
-        foreach (var cmdType in uniqueCommands)
-        {
-            var count = sessionCommands.Count(c => string.Equals(c.Command, cmdType, StringComparison.OrdinalIgnoreCase));
-            var isSelected = string.Equals(selectedFilter, cmdType, StringComparison.OrdinalIgnoreCase);
-            var label = isSelected ? $"🔹 {cmdType} ({count})" : $"{cmdType} ({count})";
-            var nextFilter = isSelected ? "SUMMARY" : cmdType;
-
-            tabRow.Add(InlineKeyboardButton.WithCallbackData(
-                label,
-                $"{CallbackPrefixes.SessionDetails}{sessionId}:{nextFilter}"));
-        }
-
+        var (tabRow, commandTypeCount) = BuildCommandTabsRow(sessionCommands, sessionId, selectedFilter);
         buttons.Add(tabRow);
 
         var isFiltered = !string.IsNullOrEmpty(selectedFilter)
             && !string.Equals(selectedFilter, StatusFilters.All, StringComparison.OrdinalIgnoreCase)
-            && !string.Equals(selectedFilter, "SUMMARY", StringComparison.OrdinalIgnoreCase);
-
-        var deleteAllCallback = isFiltered
-            ? $"{CallbackPrefixes.DeleteSessionByType}{sessionId}:{selectedFilter}"
-            : $"{CallbackPrefixes.DeleteSession}{sessionId}";
-
-        var deleteAllLabel = isFiltered ? $"🗑 Удалить все ({selectedFilter})" : "🗑 Удалить всё";
-
-        buttons.Add(
-        [
-            InlineKeyboardButton.WithCallbackData(deleteAllLabel, deleteAllCallback)
-        ]);
+            && !string.Equals(selectedFilter, StatusFilters.Summary, StringComparison.OrdinalIgnoreCase);
 
         var visibleCommands = isFiltered
-            ? sessionCommands.Where(c => string.Equals(c.Command, selectedFilter, StringComparison.OrdinalIgnoreCase)).ToList()
+            ? sessionCommands.Where(c => c.MatchesFilter(selectedFilter)).ToList()
             : sessionCommands;
-
-        var finishedVisibleCount = visibleCommands.Count(static c => c.CanRerun);
-
-        if (rerunSelection is not null)
-        {
-            buttons.Add(
-            [
-                InlineKeyboardButton.WithCallbackData($"🔁 Повторить ({rerunSelection.Count})", $"{CallbackPrefixes.RerunSelected}{sessionId}:{selectedFilter}"),
-                InlineKeyboardButton.WithCallbackData("Отмена", $"{CallbackPrefixes.RerunSelection}{sessionId}:{selectedFilter}")
-            ]);
-        }
-        else if (finishedVisibleCount > 0)
-        {
-            var rerunAllLabel = finishedVisibleCount == 1
-                ? $"🔁 Повторить ({visibleCommands.First(static c => c.CanRerun).Command})"
-                : isFiltered ? $"🔁 Повторить все ({selectedFilter})" : "🔁 Повторить всё";
-
-            buttons.Add([InlineKeyboardButton.WithCallbackData(rerunAllLabel, $"{CallbackPrefixes.RerunAll}{sessionId}:{selectedFilter}")]);
-            if (finishedVisibleCount > 1)
-            {
-                buttons.Add([InlineKeyboardButton.WithCallbackData("🔁 Выбрать для повтора", $"{CallbackPrefixes.RerunSelection}{sessionId}:{selectedFilter}")]);
-            }
-        }
 
         var (clampedFilePage, totalFilePages) = Pagination.Calculate(visibleCommands.Count, page, SessionsPageSize);
 
-        foreach (var sessionCommand in visibleCommands.Skip(clampedFilePage * SessionsPageSize).Take(SessionsPageSize))
+        if (visibleCommands.Count > 0)
         {
-            var statusIcon = sessionCommand.Status == Statuses.Done && !string.IsNullOrWhiteSpace(sessionCommand.ErrorMessage)
-                ? "⚠️" : GetCommandStatusIcon(sessionCommand.Status);
-            var fileName = Path.GetFileName(sessionCommand.FileName);
-            var commandPrefix = isFiltered || uniqueCommands.Count == 1 ? "" : $"{sessionCommand.Command}: ";
-            var label = $"{(rerunSelection?.Contains(sessionCommand.CommandId) == true ? "☑️ " : "")}{statusIcon} {commandPrefix}{fileName}";
-
-            var callback = rerunSelection is not null && sessionCommand.CanRerun
-                ? $"{CallbackPrefixes.RerunToggle}{sessionCommand.CommandId}:{selectedFilter}:{clampedFilePage}"
-                : $"{CallbackPrefixes.DeleteCommand}{sessionCommand.CommandId}:{selectedFilter}";
-
-            buttons.Add(
-            [
-                InlineKeyboardButton.WithCallbackData(
-                    TruncateListButtonText(label),
-                    callback)
-            ]);
+            AddSelectionActionRows(buttons, visibleCommands, sessionId, selectedFilter, clampedFilePage, selectedCommandIds);
         }
+
+        AddCommandItemRows(
+            buttons,
+            visibleCommands.Skip(clampedFilePage * SessionsPageSize).Take(SessionsPageSize),
+            sessionId,
+            selectedFilter,
+            clampedFilePage,
+            showCommandPrefix: !isFiltered && commandTypeCount > 1,
+            selectedCommandIds);
 
         if (totalFilePages > 1)
         {
@@ -296,6 +236,113 @@ public sealed class KeyboardBuilder(FileSystemBrowser fileNavigationService)
         }
 
         return new InlineKeyboardMarkup(buttons);
+    }
+
+    private static (List<InlineKeyboardButton> Row, int CommandTypeCount) BuildCommandTabsRow(
+        List<SessionCommands> sessionCommands, int sessionId, string selectedFilter)
+    {
+        var groups = sessionCommands
+            .GroupBy(static c => c.Command, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(static g => g.Key, StringComparer.Ordinal)
+            .ToList();
+
+        var tabRow = new List<InlineKeyboardButton>(groups.Count);
+        foreach (var group in groups)
+        {
+            var isSelected = string.Equals(selectedFilter, group.Key, StringComparison.OrdinalIgnoreCase);
+            var label = isSelected ? $"🔹 {group.Key} ({group.Count()})" : $"{group.Key} ({group.Count()})";
+            var nextFilter = isSelected ? StatusFilters.Summary : group.Key;
+
+            tabRow.Add(InlineKeyboardButton.WithCallbackData(
+                label,
+                $"{CallbackPrefixes.SessionDetails}{sessionId}:{nextFilter}"));
+        }
+
+        return (tabRow, groups.Count);
+    }
+
+    private static void AddSelectionActionRows(
+        List<List<InlineKeyboardButton>> buttons,
+        List<SessionCommands> visibleCommands,
+        int sessionId,
+        string selectedFilter,
+        int clampedFilePage,
+        IReadOnlySet<int>? selectedCommandIds)
+    {
+        var selectableCount = 0;
+        var selectedCount = 0;
+        var rerunnableSelectedCount = 0;
+
+        foreach (var command in visibleCommands)
+        {
+            if (!command.CanSelect)
+            {
+                continue;
+            }
+
+            selectableCount++;
+            if (selectedCommandIds?.Contains(command.CommandId) != true)
+            {
+                continue;
+            }
+
+            selectedCount++;
+            if (command.CanRerun)
+            {
+                rerunnableSelectedCount++;
+            }
+        }
+
+        var allSelectableSelected = selectableCount > 0 && selectedCount == selectableCount;
+        buttons.Add(
+        [
+            InlineKeyboardButton.WithCallbackData(
+                allSelectableSelected ? "Снять выбор" : "Выбрать все",
+                $"{CallbackPrefixes.CommandSelectAll}{sessionId}:{selectedFilter}:{clampedFilePage}")
+        ]);
+
+        var deleteLabel = selectedCount > 0 ? $"🗑 Удалить ({selectedCount})" : "🗑 Удалить";
+        var rerunLabel = rerunnableSelectedCount > 0 ? $"🔁 Повторить ({rerunnableSelectedCount})" : "🔁 Повторить";
+
+        buttons.Add(
+        [
+            InlineKeyboardButton.WithCallbackData(
+                deleteLabel,
+                $"{CallbackPrefixes.DeleteSelectedCommands}{sessionId}:{selectedFilter}:{clampedFilePage}"),
+            InlineKeyboardButton.WithCallbackData(
+                rerunLabel,
+                $"{CallbackPrefixes.RerunSelected}{sessionId}:{selectedFilter}")
+        ]);
+    }
+
+    private static void AddCommandItemRows(
+        List<List<InlineKeyboardButton>> buttons,
+        IEnumerable<SessionCommands> pageCommands,
+        int sessionId,
+        string selectedFilter,
+        int clampedFilePage,
+        bool showCommandPrefix,
+        IReadOnlySet<int>? selectedCommandIds)
+    {
+        foreach (var sessionCommand in pageCommands)
+        {
+            var statusIcon = sessionCommand.Status == Statuses.Done && !string.IsNullOrWhiteSpace(sessionCommand.ErrorMessage)
+                ? "⚠️" : GetCommandStatusIcon(sessionCommand.Status);
+            var fileName = Path.GetFileName(sessionCommand.FileName);
+            var commandPrefix = showCommandPrefix ? $"{sessionCommand.Command}: " : "";
+            var checkPrefix = !sessionCommand.CanSelect
+                ? ""
+                : selectedCommandIds?.Contains(sessionCommand.CommandId) == true ? "☑️ " : "⬜ ";
+            var label = $"{checkPrefix}{statusIcon} {commandPrefix}{fileName}";
+            var callback = $"{CallbackPrefixes.CommandToggle}{sessionId}:{sessionCommand.CommandId}:{selectedFilter}:{clampedFilePage}";
+
+            buttons.Add(
+            [
+                InlineKeyboardButton.WithCallbackData(
+                    TruncateListButtonText(label),
+                    callback)
+            ]);
+        }
     }
 
     private static string GetCommandStatusIcon(string status)
